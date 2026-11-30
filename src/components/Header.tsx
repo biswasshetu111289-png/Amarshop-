@@ -92,6 +92,7 @@ export const Header: React.FC = () => {
     shops,
     userRole,
     isAdmin,
+    isViewer,
     setCurrentShop,
     refreshShops,
     createNewShop,
@@ -649,8 +650,8 @@ export const Header: React.FC = () => {
       );
     }
     return (
-      <span className="text-[10px] bg-slate-300/25 text-slate-200 border border-slate-300/50 px-2 py-0.5 rounded-full font-bold flex items-center gap-1 shadow-xs">
-        <Eye className="w-3 h-3 text-slate-300" /> ভিউয়ার
+      <span className="text-[11px] bg-emerald-400/20 text-emerald-100 border border-emerald-300/40 px-2 py-0.5 rounded-md font-bold flex items-center gap-1 shadow-2xs whitespace-nowrap shrink-0">
+        <User className="w-3 h-3 text-emerald-200" /> {language === 'en' ? 'Staff / Sales' : 'কর্মচারী (সেলস)'}
       </span>
     );
   };
@@ -658,173 +659,214 @@ export const Header: React.FC = () => {
   const pendingRequestsCount = Object.keys(currentShop?.joinRequests || {}).length;
   const headerBgClass = themeId === 'custom' ? 'text-white shadow-md' : activeTheme.headerBgClass;
   const headerCustomStyle = themeId === 'custom' ? { backgroundColor: customBg } : {};
+  const shopLogoSrc = currentShop?.logoUrl || '/assets/aistudio/file_00000000c2a882309c8990fa8c4569eb_c897d5b0.png';
 
   return (
     <>
-      <header className={`sticky top-0 z-40 ${headerBgClass} transition-colors duration-300`} style={headerCustomStyle}>
-        <div className={`mx-auto px-3.5 py-2.5 flex items-center justify-between transition-all duration-300 ${isDesktop ? 'max-w-7xl px-6' : 'max-w-[600px]'}`}>
-          {/* Shop Switcher & Title */}
-          <div className="flex items-center gap-2.5">
-            <button
-              type="button"
-              onClick={() => setShowShopSwitcher(!showShopSwitcher)}
-              className="w-10 h-10 rounded-xl bg-white/15 hover:bg-white/25 active:scale-95 transition backdrop-blur flex items-center justify-center border border-white/20 shadow-sm text-yellow-300 relative overflow-hidden shrink-0"
-              title="দোকান পরিবর্তন করুন"
-            >
-              <img
-                src={currentShop?.logoUrl || '/assets/aistudio/file_00000000c2a882309c8990fa8c4569eb_c897d5b0.png'}
-                alt={currentShop?.name || 'My Business'}
-                className="w-full h-full object-cover rounded-xl bg-white"
-              />
-              {pendingRequestsCount > 0 && isAdmin && (
-                <span className="absolute -top-1 -right-1 w-4 h-4 bg-rose-500 text-white rounded-full text-[10px] font-bold flex items-center justify-center border-2 border-indigo-700 animate-pulse">
-                  {pendingRequestsCount}
+      <header className={`${headerBgClass} transition-colors duration-300 shadow-lg`} style={headerCustomStyle}>
+        {/* Top Utility Strip */}
+        <div className="border-b border-white/15 bg-black/15">
+          <div className={`mx-auto px-3.5 py-2 flex items-center justify-between gap-2 transition-all duration-300 ${isDesktop ? 'max-w-7xl px-6' : 'max-w-[600px]'}`}>
+            <div className="flex items-center gap-2 min-w-0 text-[11px] text-blue-100/95">
+              <span className="flex items-center gap-1.5 min-w-0">
+                <User className="w-3.5 h-3.5 text-blue-200 shrink-0" />
+                <span className="truncate max-w-[125px] sm:max-w-[200px] font-medium">
+                  {user?.email}
                 </span>
-              )}
-            </button>
-
-            <div>
-              <div className="flex items-center gap-1.5">
+              </span>
+              <span aria-hidden="true" className="text-white/40">·</span>
+              {roleBadge()}
+              {!isViewer && currentShop?.inviteCode && (
                 <button
                   type="button"
-                  onClick={() => setShowShopSwitcher(!showShopSwitcher)}
-                  className="font-bold text-sm sm:text-base leading-tight hover:text-blue-100 flex items-center gap-1 text-left"
+                  onClick={handleCopyCode}
+                  className="hidden sm:inline-flex cursor-pointer text-[10px] bg-white/10 hover:bg-white/20 px-2 py-0.5 rounded-md border border-white/20 text-yellow-200 font-mono items-center gap-1 whitespace-nowrap shrink-0"
+                  title="ক্লিক করে শপ কোড কপি করুন"
                 >
-                  <span className="truncate max-w-[130px] sm:max-w-[190px]">
-                    {currentShop?.name || 'আমার দোকান'}
-                  </span>
-                  <ChevronDown className="w-3.5 h-3.5 opacity-80 shrink-0" />
+                  কোড: {currentShop.inviteCode}
+                  {copiedCode ? <Check className="w-2.5 h-2.5 text-emerald-300" /> : <Copy className="w-2.5 h-2.5" />}
                 </button>
-                {roleBadge()}
-                {isAdmin && currentShop && (
-                  <button
-                    type="button"
-                    onClick={() => openEditShopModal(currentShop)}
-                    className="p-1 rounded-lg bg-white/10 hover:bg-white/25 active:scale-95 transition text-yellow-300 hover:text-yellow-200 border border-white/15 shadow-xs flex items-center gap-1"
-                    title="দোকানের নাম পরিবর্তন করুন (এডমিন)"
-                  >
-                    <Edit2 className="w-3 h-3" />
-                    <span className="text-[10px] hidden sm:inline font-semibold">নাম পরিবর্তন</span>
-                  </button>
-                )}
-              </div>
-
-              <div className="text-[11px] text-blue-100/90 flex items-center gap-2 mt-0.5">
-                <span className="flex items-center gap-1">
-                  <User className="w-3 h-3 text-blue-200" />
-                  <span className="truncate max-w-[130px] sm:max-w-[160px]">
-                    {user?.email}
-                  </span>
-                </span>
-                {currentShop?.inviteCode && (
-                  <span
-                    onClick={handleCopyCode}
-                    className="cursor-pointer text-[10px] bg-white/10 hover:bg-white/20 px-1.5 py-0.2 rounded border border-white/20 text-yellow-200 font-mono flex items-center gap-1"
-                    title="ক্লিক করে কোড কপি করুন"
-                  >
-                    কোড: {currentShop.inviteCode}
-                    {copiedCode ? <Check className="w-2.5 h-2.5 text-emerald-300" /> : <Copy className="w-2.5 h-2.5" />}
-                  </span>
-                )}
-              </div>
-            </div>
-          </div>
-
-          {/* Action buttons */}
-          <div className="flex items-center gap-1.5">
-            {/* View Mode Switcher Button (ডেস্কটপ / মোবাইল ভিউ) */}
-            <button
-              type="button"
-              onClick={() => setShowViewModeModal(true)}
-              title={
-                language === 'bn'
-                  ? `ভিউ মোড নির্বাচন (বর্তমান: ${viewMode === 'desktop' ? 'ডেস্কটপ' : viewMode === 'mobile' ? 'মোবাইল' : 'অটো'})`
-                  : `Change Layout View (Current: ${viewMode})`
-              }
-              className="px-2.5 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 active:scale-95 text-white transition flex items-center gap-1.5 text-xs font-bold border border-white/20 shadow-xs cursor-pointer"
-            >
-              {isDesktop ? (
-                <Monitor className="w-3.5 h-3.5 text-cyan-300" />
-              ) : (
-                <Smartphone className="w-3.5 h-3.5 text-cyan-300" />
               )}
-              <span className="hidden sm:inline">
-                {language === 'bn'
-                  ? (viewMode === 'desktop' ? 'ডেস্কটপ' : viewMode === 'mobile' ? 'মোবাইল' : 'অটো ভিউ')
-                  : (viewMode === 'desktop' ? 'Desktop' : viewMode === 'mobile' ? 'Mobile' : 'Auto View')}
-              </span>
-            </button>
+            </div>
 
-            {/* Google Sheets Multi-Shop Sync Button */}
-            <button
-              type="button"
-              onClick={() => setShowSheetsModal(true)}
-              title={language === 'bn' ? 'প্রতিটি শপের ডাটা গুগল শিটে সেভ করুন' : 'Save Shop Data to Google Sheets'}
-              className="px-2.5 py-1.5 rounded-xl bg-emerald-500/25 hover:bg-emerald-500/40 active:scale-95 text-white transition flex items-center gap-1.5 text-xs font-bold border border-emerald-300/35 shadow-xs cursor-pointer"
-            >
-              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-300" />
-              <span className="hidden md:inline">{language === 'bn' ? 'গুগল শিট' : 'Sheets'}</span>
-            </button>
-
-            {/* Global Theme & Color Customizer Button */}
-            <button
-              type="button"
-              onClick={() => setShowThemeModal(true)}
-              title={language === 'bn' ? 'অ্যাপের থিম ও কালার পরিবর্তন' : 'Change Theme & Colors'}
-              className="px-2.5 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 active:scale-95 text-white transition flex items-center gap-1.5 text-xs font-bold border border-white/20 shadow-xs cursor-pointer"
-            >
-              <Palette className="w-3.5 h-3.5 text-amber-300" />
-              <span className="hidden sm:inline">{language === 'bn' ? 'থিম' : 'Theme'}</span>
-            </button>
-
-            {/* Language Switcher Button */}
-            <button
-              type="button"
-              onClick={toggleLanguage}
-              title={language === 'bn' ? 'Switch to English' : 'বাংলায় পরিবর্তন করুন'}
-              className="px-2.5 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 active:scale-95 text-white transition flex items-center gap-1.5 text-xs font-bold border border-white/20 shadow-xs cursor-pointer"
-            >
-              <Globe className="w-3.5 h-3.5 text-yellow-300" />
-              <span>{language === 'bn' ? 'English' : 'বাংলা'}</span>
-            </button>
-
-            {/* PWA Mobile Install Button */}
-            <PWAInstallBanner variant="header-btn" />
-
-            {isAdmin && (
+            {/* Utility Controls */}
+            <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
-                onClick={() => setShowMembersModal(true)}
-                title={language === 'bn' ? 'টিম ও মেম্বার ম্যানেজমেন্ট' : 'Team & Member Management'}
-                className="p-2 rounded-xl bg-white/10 hover:bg-white/20 active:bg-white/30 text-white transition flex items-center gap-1 text-xs font-medium border border-white/10 relative"
+                onClick={() => setShowViewModeModal(true)}
+                title={
+                  language === 'bn'
+                    ? `ভিউ মোড নির্বাচন (বর্তমান: ${viewMode === 'desktop' ? 'ডেস্কটপ' : viewMode === 'mobile' ? 'মোবাইল' : 'অটো'})`
+                    : `Change Layout View (Current: ${viewMode})`
+                }
+                className="px-2 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 active:scale-95 text-white transition flex items-center gap-1 text-[11px] font-bold border border-white/15 cursor-pointer whitespace-nowrap shrink-0"
               >
-                <Users className="w-4 h-4 text-emerald-200" />
-                <span className="hidden sm:inline">{language === 'bn' ? 'টিম' : 'Team'}</span>
-                {pendingRequestsCount > 0 && (
-                  <span className="px-1.5 py-0.2 bg-rose-500 text-white rounded-full text-[10px] font-bold">
+                {isDesktop ? (
+                  <Monitor className="w-3.5 h-3.5 text-cyan-300" />
+                ) : (
+                  <Smartphone className="w-3.5 h-3.5 text-cyan-300" />
+                )}
+                <span className="hidden md:inline">
+                  {language === 'bn'
+                    ? (viewMode === 'desktop' ? 'ডেস্কটপ' : viewMode === 'mobile' ? 'মোবাইল' : 'অটো ভিউ')
+                    : (viewMode === 'desktop' ? 'Desktop' : viewMode === 'mobile' ? 'Mobile' : 'Auto View')}
+                </span>
+              </button>
+
+              {!isViewer && (
+                <button
+                  type="button"
+                  onClick={() => setShowSheetsModal(true)}
+                  title={language === 'bn' ? 'প্রতিটি শপের ডাটা গুগল শিটে সেভ করুন' : 'Save Shop Data to Google Sheets'}
+                  className="px-2 py-1.5 rounded-lg bg-emerald-500/25 hover:bg-emerald-500/40 active:scale-95 text-white transition flex items-center gap-1 text-[11px] font-bold border border-emerald-300/30 cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-300" />
+                  <span className="hidden md:inline">{language === 'bn' ? 'গুগল শিট' : 'Sheets'}</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setShowThemeModal(true)}
+                title={language === 'bn' ? 'অ্যাপের থিম ও কালার পরিবর্তন' : 'Change Theme & Colors'}
+                className="px-2 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 active:scale-95 text-white transition flex items-center gap-1 text-[11px] font-bold border border-white/15 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Palette className="w-3.5 h-3.5 text-amber-300" />
+                <span className="hidden lg:inline">{language === 'bn' ? 'থিম' : 'Theme'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={toggleLanguage}
+                title={language === 'bn' ? 'Switch to English' : 'বাংলায় পরিবর্তন করুন'}
+                className="px-2 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 active:scale-95 text-white transition flex items-center gap-1 text-[11px] font-bold border border-white/15 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Globe className="w-3.5 h-3.5 text-yellow-300" />
+                <span>{language === 'bn' ? 'EN' : 'বাংলা'}</span>
+              </button>
+
+              <PWAInstallBanner variant="header-btn" />
+
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => setShowMembersModal(true)}
+                  title={language === 'bn' ? 'টিম ও মেম্বার ম্যানেজমেন্ট' : 'Team & Member Management'}
+                  className="px-2 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 active:bg-white/30 text-white transition flex items-center gap-1 text-[11px] font-bold border border-white/15 relative cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Users className="w-3.5 h-3.5 text-emerald-200" />
+                  <span className="hidden md:inline">{language === 'bn' ? 'টিম ও স্টাফ' : 'Team'}</span>
+                  {pendingRequestsCount > 0 && (
+                    <span className="px-1.5 py-0.2 bg-rose-500 text-white rounded-full text-[10px] font-bold">
+                      {pendingRequestsCount}
+                    </span>
+                  )}
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setShowAccountModal(true)}
+                title={language === 'bn' ? 'দোকান ও একাউন্ট সেটিংস' : 'Shop & Account Settings'}
+                className="px-2 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 active:bg-white/30 text-white transition flex items-center gap-1 text-[11px] font-bold border border-white/15 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Settings className="w-3.5 h-3.5 text-blue-200" />
+                <span className="hidden lg:inline">{language === 'bn' ? 'সেটিংস' : 'Settings'}</span>
+              </button>
+
+              <button
+                onClick={handleLogout}
+                title={language === 'bn' ? 'লগআউট' : 'Logout'}
+                className="p-1.5 rounded-lg bg-white/10 hover:bg-red-500/35 active:bg-red-500/50 text-white/90 hover:text-white transition flex items-center gap-1 text-xs font-medium border border-white/15 cursor-pointer shrink-0"
+              >
+                <LogOut className="w-3.5 h-3.5 text-red-200" />
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Storefront Identity Masthead (Prominent Shop Logo & Shop Name) */}
+        <div className={`mx-auto px-3.5 py-4 sm:py-5 transition-all duration-300 ${isDesktop ? 'max-w-7xl px-6' : 'max-w-[600px]'}`}>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3.5">
+            <div className="flex items-center gap-3.5 sm:gap-5 min-w-0">
+              {/* Large Framed Shop Storefront Logo */}
+              <button
+                type="button"
+                onClick={() => setShowShopSwitcher(!showShopSwitcher)}
+                className="w-16 h-16 sm:w-20 sm:h-20 md:w-22 md:h-22 rounded-2xl bg-white p-1 shadow-xl ring-2 ring-white/40 hover:ring-yellow-300/80 active:scale-95 transition flex items-center justify-center relative overflow-hidden shrink-0 cursor-pointer"
+                title="দোকান পরিবর্তন করুন"
+              >
+                <img
+                  src={shopLogoSrc}
+                  alt={currentShop?.name || 'My Business'}
+                  className="w-full h-full object-contain rounded-xl bg-white"
+                />
+                {pendingRequestsCount > 0 && isAdmin && (
+                  <span className="absolute -top-1 -right-1 w-5 h-5 bg-rose-500 text-white rounded-full text-[10px] font-bold flex items-center justify-center border-2 border-white">
                     {pendingRequestsCount}
                   </span>
                 )}
               </button>
-            )}
 
-            <button
-              type="button"
-              onClick={() => setShowAccountModal(true)}
-              title={language === 'bn' ? 'এডমিন ও ডাটা কন্ট্রোল' : 'Settings & Admin Control'}
-              className="p-2 rounded-xl bg-white/10 hover:bg-white/20 active:bg-white/30 text-white transition flex items-center gap-1 text-xs font-medium border border-white/10"
-            >
-              <Settings className="w-4 h-4 text-blue-200" />
-              <span className="hidden sm:inline">{language === 'bn' ? 'সেটিংস' : 'Settings'}</span>
-            </button>
+              {/* Prominent Storefront Title & Details */}
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h1 className="text-xl sm:text-2xl md:text-3xl font-black tracking-tight text-white leading-tight [text-wrap:balance] drop-shadow-xs">
+                    {currentShop?.name || (language === 'bn' ? 'আমার দোকান' : 'My Shop')}
+                  </h1>
+                </div>
 
-            <button
-              onClick={handleLogout}
-              title={language === 'bn' ? 'লগআউট' : 'Logout'}
-              className="p-2 rounded-xl bg-white/10 hover:bg-red-500/30 active:bg-red-500/40 text-white/90 hover:text-white transition flex items-center gap-1 text-xs font-medium border border-white/10"
-            >
-              <LogOut className="w-4 h-4 text-red-200" />
-            </button>
+                {/* Storefront Tagline, Address & Phone */}
+                <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs sm:text-sm text-blue-100/95 font-medium">
+                  {currentShop?.description ? (
+                    <span>{currentShop.description}</span>
+                  ) : (
+                    <span>
+                      {language === 'bn'
+                        ? 'অফিসিয়াল শপ পোর্টাল ও সেলস ম্যানেজমেন্ট'
+                        : 'Official Storefront & Sales Portal'}
+                    </span>
+                  )}
+                  {currentShop?.address && (
+                    <>
+                      <span aria-hidden="true" className="text-white/40">·</span>
+                      <span>{currentShop.address}</span>
+                    </>
+                  )}
+                  {currentShop?.phone && (
+                    <>
+                      <span aria-hidden="true" className="text-white/40">·</span>
+                      <span className="font-mono tabular-nums">{currentShop.phone}</span>
+                    </>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Storefront Right Controls: Switch Shop & Edit Branding */}
+            <div className="flex items-center gap-2 shrink-0 self-start sm:self-center">
+              <button
+                type="button"
+                onClick={() => setShowShopSwitcher(!showShopSwitcher)}
+                className="px-3 py-2 rounded-xl bg-white/15 hover:bg-white/25 active:scale-95 text-white text-xs font-bold border border-white/25 backdrop-blur-xs flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Store className="w-3.5 h-3.5 text-yellow-300" />
+                <span>{language === 'bn' ? 'দোকান পরিবর্তন' : 'Switch Shop'}</span>
+                <ChevronDown className="w-3.5 h-3.5 opacity-85" />
+              </button>
+
+              {isAdmin && currentShop && (
+                <button
+                  type="button"
+                  onClick={() => openEditShopModal(currentShop)}
+                  className="px-3 py-2 rounded-xl bg-white text-slate-900 hover:bg-blue-50 active:scale-95 text-xs font-bold shadow-sm flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
+                  title="দোকানের নাম, লোগো ও ঠিকানা পরিবর্তন করুন"
+                >
+                  <Edit2 className="w-3.5 h-3.5 text-indigo-600" />
+                  <span>{language === 'bn' ? 'নাম ও লোগো এডিট' : 'Edit Store'}</span>
+                </button>
+              )}
+            </div>
           </div>
         </div>
       </header>
@@ -907,7 +949,7 @@ export const Header: React.FC = () => {
                           )}
                         </div>
                         <div className="text-[11px] text-slate-500 flex items-center gap-2 mt-0.5">
-                          <span>রোল: {memberRole === 'admin' ? 'এডমিন' : memberRole === 'manager' ? 'ম্যানেজার' : 'ভিউয়ার'}</span>
+                          <span>রোল: {memberRole === 'admin' ? 'এডমিন' : memberRole === 'manager' ? 'ম্যানেজার' : 'কর্মচারী (সেলস)'}</span>
                           <span>•</span>
                           <span className="font-mono text-slate-600">কোড: {s.inviteCode}</span>
                         </div>
@@ -1262,10 +1304,10 @@ export const Header: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => handleApproveRequest(reqUid, 'viewer')}
-                            title="ভিউয়ার হিসেবে যুক্ত করুন (শুধুমাত্র দেখতে পারবে)"
+                            title="কর্মচারী হিসেবে যুক্ত করুন (স্টক/বিক্রয়মূল্য দেখা, বিক্রি ও রিসিট তৈরি এবং শুধু আজকের বিক্রি এডিট)"
                             className="px-2 py-1 bg-slate-700 hover:bg-slate-800 text-white rounded-lg font-bold text-[11px] flex items-center gap-1"
                           >
-                            ভিউয়ার
+                            কর্মচারী
                           </button>
                           <button
                             type="button"
@@ -1286,7 +1328,7 @@ export const Header: React.FC = () => {
               <div className="p-3 bg-slate-50 rounded-2xl border border-slate-200 space-y-2">
                 <span className="font-bold text-slate-800 flex items-center gap-1.5">
                   <UserPlus className="w-4 h-4 text-blue-600" />
-                  সরাসরি মেম্বার যোগ করুন
+                  সরাসরি মেম্বার / কর্মচারী যোগ করুন
                 </span>
                 <form onSubmit={handleDirectInvite} className="flex gap-2">
                   <input
@@ -1302,8 +1344,8 @@ export const Header: React.FC = () => {
                     onChange={(e) => setDirectInviteRole(e.target.value as ShopRole)}
                     className="px-2 py-1.5 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 focus:outline-none"
                   >
+                    <option value="viewer">কর্মচারী (সেলস)</option>
                     <option value="manager">ম্যানেজার</option>
-                    <option value="viewer">ভিউয়ার</option>
                     <option value="admin">এডমিন</option>
                   </select>
                   <button
@@ -1366,8 +1408,8 @@ export const Header: React.FC = () => {
                                 onChange={(e) => handleUpdateRole(mUid, e.target.value as ShopRole)}
                                 className="px-2 py-1 bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold text-slate-800 focus:outline-none"
                               >
+                                <option value="viewer">কর্মচারী (সেলস)</option>
                                 <option value="manager">ম্যানেজার</option>
-                                <option value="viewer">ভিউয়ার</option>
                                 <option value="admin">এডমিন</option>
                               </select>
 
@@ -1392,8 +1434,8 @@ export const Header: React.FC = () => {
               <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 space-y-1.5 text-[11px] text-slate-600">
                 <span className="font-bold text-slate-800 block">রোল ও অধিকার নির্দেশিকা:</span>
                 <p>• <strong>এডমিন:</strong> পুরো দোকানের সকল ডাটা, মেম্বার ও সেটিংস নিয়ন্ত্রণ করার পূর্ণ ক্ষমতা।</p>
-                <p>• <strong>ম্যানেজার:</strong> প্রোডাক্ট স্টক ইনপুট, এডিট, ডিলিট এবং বিক্রির হিসাব সংশোধন করার ক্ষমতা।</p>
-                <p>• <strong>ভিউয়ার:</strong> শুধুমাত্র রিপোর্ট, স্টক ও বিক্রির ডাটা দেখতে পারবে, পরিবর্তন করতে পারবে না।</p>
+                <p>• <strong>ম্যানেজার:</strong> প্রোডাক্ট স্টক ইনপুট, এডিট, ডিলিট এবং সব বিক্রির হিসাব সংশোধন করার ক্ষমতা।</p>
+                <p>• <strong>কর্মচারী (সেলস):</strong> স্টক ও বিক্রয়মূল্য দেখা, নতুন বিক্রি এন্ট্রি ও মানি রিসিট তৈরি এবং শুধুমাত্র আজকের (চলমান দিনের) বিক্রি এডিট করতে পারবে। পুরানো দিনের বিক্রি শুধুমাত্র দেখতে পারবে।</p>
               </div>
             </div>
 
@@ -1440,14 +1482,16 @@ export const Header: React.FC = () => {
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-semibold text-slate-600">আপনার একাউন্ট ইমেইল:</span>
                   <span className="text-[11px] px-2 py-0.5 bg-emerald-100 text-emerald-700 font-bold rounded-full flex items-center gap-1">
-                    <CheckCircle2 className="w-3 h-3" /> {userRole === 'admin' ? 'এডমিন' : userRole === 'manager' ? 'ম্যানেজার' : 'ভিউয়ার'}
+                    <CheckCircle2 className="w-3 h-3" /> {userRole === 'admin' ? 'এডমিন' : userRole === 'manager' ? 'ম্যানেজার' : 'কর্মচারী (সেলস)'}
                   </span>
                 </div>
                 <p className="text-sm font-bold text-slate-800 break-all">{user?.email}</p>
-                <div className="pt-1 text-[11px] text-slate-500 font-mono break-all flex items-center justify-between border-t border-slate-200/60">
-                  <span>সক্রিয় শপ কোড:</span>
-                  <span className="font-bold text-indigo-700">{currentShop?.inviteCode || 'N/A'}</span>
-                </div>
+                {!isViewer && (
+                  <div className="pt-1 text-[11px] text-slate-500 font-mono break-all flex items-center justify-between border-t border-slate-200/60">
+                    <span>সক্রিয় শপ কোড:</span>
+                    <span className="font-bold text-indigo-700">{currentShop?.inviteCode || 'N/A'}</span>
+                  </div>
+                )}
               </div>
 
               {/* Install PWA Prompt */}
@@ -1573,39 +1617,42 @@ export const Header: React.FC = () => {
                 </button>
               </div>
 
-              {/* Google Sheets Multi-Shop Sync Card */}
-              <div className="p-3 bg-gradient-to-r from-emerald-50 to-teal-50 rounded-xl border border-emerald-200 flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <div className="p-2 bg-emerald-600 text-white rounded-xl shrink-0">
-                    <FileSpreadsheet className="w-4 h-4" />
+              {/* Google Sheets Multi-Shop Sync Card (Admin & Manager only) */}
+              {!isViewer && (
+                <div className="p-3 bg-gradient-to-r from-emerald-50 to-teal-50 rounded-xl border border-emerald-200 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <div className="p-2 bg-emerald-600 text-white rounded-xl shrink-0">
+                      <FileSpreadsheet className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <h4 className="font-bold text-emerald-950 text-xs">
+                        {language === 'bn'
+                          ? 'গুগল শিট ও এক্সেল ব্যাকআপ (প্রতি শপের আলাদা শিট)'
+                          : 'Google Sheets & Excel Sync (Per-Shop)'}
+                      </h4>
+                      <p className="text-[10px] text-emerald-800">
+                        {language === 'bn'
+                          ? 'সব শপের পণ্য, বিক্রি, খরচ ও বাকি আলাদা গুগল শিটে সেভ রাখুন'
+                          : 'Save every shop to its own Google Spreadsheet'}
+                      </p>
+                    </div>
                   </div>
-                  <div>
-                    <h4 className="font-bold text-emerald-950 text-xs">
-                      {language === 'bn'
-                        ? 'গুগল শিট ও এক্সেল ব্যাকআপ (প্রতি শপের আলাদা শিট)'
-                        : 'Google Sheets & Excel Sync (Per-Shop)'}
-                    </h4>
-                    <p className="text-[10px] text-emerald-800">
-                      {language === 'bn'
-                        ? 'সব শপের পণ্য, বিক্রি, খরচ ও বাকি আলাদা গুগল শিটে সেভ রাখুন'
-                        : 'Save every shop to its own Google Spreadsheet'}
-                    </p>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowAccountModal(false);
+                      setShowSheetsModal(true);
+                    }}
+                    className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1 shadow-xs transition cursor-pointer shrink-0"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5" />
+                    <span>{language === 'bn' ? 'সিঙ্ক হাব' : 'Open Sync'}</span>
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowAccountModal(false);
-                    setShowSheetsModal(true);
-                  }}
-                  className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1 shadow-xs transition cursor-pointer shrink-0"
-                >
-                  <FileSpreadsheet className="w-3.5 h-3.5" />
-                  <span>{language === 'bn' ? 'সিঙ্ক হাব' : 'Open Sync'}</span>
-                </button>
-              </div>
+              )}
 
-              {/* Data Backup & Restore Suite */}
+              {/* Data Backup & Restore Suite (Admin & Manager only) */}
+              {!isViewer && (
               <div className="p-3 bg-gradient-to-r from-blue-50/70 to-indigo-50/70 rounded-xl border border-blue-200 space-y-3">
                 <div className="flex items-center justify-between">
                   <h4 className="font-bold text-slate-900 flex items-center gap-1.5 text-xs">
@@ -1741,6 +1788,7 @@ export const Header: React.FC = () => {
                   </div>
                 )}
               </div>
+              )}
 
               {/* Data Seeding Action */}
               {isAdmin && (

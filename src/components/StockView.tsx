@@ -683,13 +683,15 @@ export const StockView: React.FC<StockViewProps> = ({ initialFilter = 'available
 
   return (
     <div className="space-y-4 pb-4">
-      {/* Viewer Notice Banner */}
+      {/* Staff / Sales Price & Stock Notice Banner */}
       {isViewer && (
-        <div className="p-3 bg-amber-50 border border-amber-200 rounded-2xl flex items-center gap-2.5 text-xs text-amber-800">
-          <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0" />
+        <div className="p-3 bg-blue-50 border border-blue-200 rounded-2xl flex items-center gap-2.5 text-xs text-blue-900">
+          <Package className="w-4 h-4 text-blue-600 shrink-0" />
           <span>
-            <strong>ভিউয়ার একাউন্ট:</strong> আপনি এই দোকানের ডাটা শুধুমাত্র দেখতে পারবেন। পণ্য
-            যোগ, পরিবর্তন বা মুছে ফেলার জন্য এডমিন বা ম্যানেজার এক্সেস প্রয়োজন।
+            <strong>{language === 'bn' ? 'কর্মচারী স্টক ও মূল্য তালিকা:' : 'Staff Stock & Price View:'}</strong>{' '}
+            {language === 'bn'
+              ? 'এখানে দোকানের বর্তমান মজুদ (স্টক), কালার এবং বিক্রয়মূল্য দেখতে ও বারকোড স্ক্যান করে পণ্য খুঁজতে পারবেন।'
+              : 'Browse current product stock, colors, selling prices, and scan barcodes to search items.'}
           </span>
         </div>
       )}
@@ -1189,7 +1191,7 @@ export const StockView: React.FC<StockViewProps> = ({ initialFilter = 'available
                                   {p.color}
                                 </span>
                               ) : null}
-                              {Boolean(p.packagingPrice && p.packagingPrice > 0) && (
+                              {!isViewer && Boolean(p.packagingPrice && p.packagingPrice > 0) && (
                                 <span className="text-[10px] bg-amber-50 text-amber-700 border border-amber-200/60 px-1.5 py-0.2 rounded font-medium flex items-center gap-1">
                                   <Package className="w-2.5 h-2.5 text-amber-600" />
                                   {language === 'bn' ? 'প্যাক: ' : 'Pack: '}{formatCurrency(p.packagingPrice!, language)}

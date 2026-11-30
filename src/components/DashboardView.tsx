@@ -159,10 +159,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
     });
   }, [partners]);
 
+  const todaySalesList = useMemo(
+    () => sales.filter((s) => s.date === todayStr),
+    [sales, todayStr]
+  );
+
+  const canEditSale = (sale: Sale) => canManage || (isViewer && sale.date === todayStr);
+
   const openEditModal = (sale: Sale) => {
-    if (!canManage) {
+    if (!canEditSale(sale)) {
       showToast(
-        language === 'bn'
+        isViewer
+          ? language === 'bn'
+            ? 'কর্মচারীরা শুধুমাত্র চলমান দিনের (আজকের) বিক্রি এডিট করতে পারবেন'
+            : 'Staff can only edit today’s sales'
+          : language === 'bn'
           ? 'শুধুমাত্র এডমিন বা ম্যানেজার বিক্রির রেকর্ড সংশোধন করতে পারেন'
           : 'Only Admin or Manager can edit sales records',
         'warning'
@@ -198,6 +209,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
   const handleSaveEditSale = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user || !targetId || !editingSale) return;
+    if (!canEditSale(editingSale)) {
+      showToast(
+        language === 'bn'
+          ? 'পুরানো দিনের বিক্রি পরিবর্তন করার অনুমতি নেই'
+          : 'You cannot edit past day sales',
+        'error'
+      );
+      return;
+    }
 
     const qtyNum = parseFloat(editQty);
     const priceNum = parseFloat(editPrice);
@@ -247,7 +267,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
           subtotal: rawSubtotal,
           discount: discountNum,
           total: totalAmount,
-          date: editDate,
+          date: isViewer ? editingSale.date : editDate,
           payment: editPayment,
           paymentMethod:
             editPayment === 'বাকি'
@@ -319,49 +339,294 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
       ? (language === 'bn' ? 'এডমিন' : 'Admin')
       : userRole === 'manager'
       ? (language === 'bn' ? 'ম্যানেজার' : 'Manager')
-      : (language === 'bn' ? 'ভিউয়ার' : 'Viewer');
+      : (language === 'bn' ? 'কর্মচারী (সেলস)' : 'Staff (Sales)');
 
   const bannerBgClass = themeId === 'custom' ? 'text-white' : activeTheme.headerBgClass;
   const bannerStyle = themeId === 'custom' ? { backgroundColor: customBg } : {};
 
   return (
     <div className="space-y-4 pb-4">
-      {/* Welcome Banner / Today Overview with Current Shop Name */}
-      <div className={`${bannerBgClass} rounded-2xl p-4 text-white shadow-md flex items-center justify-between transition-colors duration-300`} style={bannerStyle}>
-        <div className="flex items-center gap-3">
-          <div className="w-12 h-12 rounded-xl bg-white/95 border border-white/30 overflow-hidden shrink-0 shadow-sm flex items-center justify-center">
-            <img
-              src={currentShop?.logoUrl || '/assets/aistudio/file_00000000c2a882309c8990fa8c4569eb_c897d5b0.png'}
-              alt={currentShop?.name || 'My Business'}
-              className="w-full h-full object-cover"
-            />
-          </div>
-          <div>
-            <div className="flex items-center gap-1.5 text-xs text-blue-200 font-medium">
-              <span>{currentShop?.name || (language === 'bn' ? 'আমার দোকান' : 'My Shop')}</span>
-              <span className="text-[10px] bg-white/20 px-1.5 py-0.2 rounded font-bold">
-                {roleText}
-              </span>
+      {/* Staff / Employee Easy-to-Operate Sales Desk */}
+      {isViewer ? (
+        <div className="space-y-4">
+          {/* Staff Quick Desk Strip */}
+          <div
+            className={`${bannerBgClass} rounded-2xl p-4 sm:p-5 text-white shadow-md flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors duration-300`}
+            style={bannerStyle}
+          >
+            <div>
+              <div className="flex flex-wrap items-center gap-2 text-xs text-blue-100 font-semibold">
+                <span>{language === 'bn' ? 'কর্মচারী সেলস ডেস্ক' : 'Staff Sales Desk'}</span>
+                <span className="text-white/40">•</span>
+                <span className="tabular-nums">{formatBengaliDate(todayStr, language)}</span>
+              </div>
+              <h2 className="text-lg sm:text-xl font-bold mt-1">
+                {language === 'bn'
+                  ? 'স্টক দেখুন, বিক্রি এন্ট্রি ও মানি রিসিট করুন'
+                  : 'Check Stock, Record Sales & Print Receipts'}
+              </h2>
+              <p className="text-xs text-blue-100/90 mt-0.5">
+                {language === 'bn'
+                  ? 'চলমান দিনের বিক্রি এডিট করতে পারবেন; পুরানো হিস্ট্রি শুধু দেখা যাবে'
+                  : 'Today’s sales can be edited; older history is view-only'}
+              </p>
             </div>
-            <h2 className="text-xl font-bold mt-0.5">
-              {language === 'bn' ? 'ব্যবসায়িক পরিস্থিতি' : 'Business Overview'}
-            </h2>
-            <p className="text-xs text-blue-100/90 mt-0.5">
-              {language === 'bn'
-                ? 'আজকের বিক্রি, লাভ ও মজুদের লাইভ আপডেট'
-                : "Today's sales, profit & inventory live update"}
-            </p>
+
+            <button
+              type="button"
+              onClick={() => onNavigate('sale')}
+              className="px-4 py-2.5 bg-white text-blue-800 hover:bg-blue-50 active:scale-95 text-xs sm:text-sm font-extrabold rounded-xl shadow-md transition flex items-center justify-center gap-2 shrink-0 whitespace-nowrap cursor-pointer"
+            >
+              <ShoppingBag className="w-4 h-4 text-emerald-600" />
+              <span>{language === 'bn' ? 'নতুন বিক্রি ও রিসিট' : 'New Sale & Receipt'}</span>
+              <ArrowRight className="w-4 h-4" />
+            </button>
+          </div>
+
+          {/* 4 Big Easy-to-Tap Staff Action Cards */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            {/* Card 1: New Sale & Money Receipt */}
+            <button
+              type="button"
+              onClick={() => onNavigate('sale')}
+              className="bg-emerald-600 hover:bg-emerald-700 active:scale-98 text-white p-4 rounded-2xl shadow-sm transition text-left flex flex-col justify-between group cursor-pointer"
+            >
+              <div className="flex items-center justify-between w-full">
+                <span className="text-xs font-bold text-emerald-100">
+                  {language === 'bn' ? 'দ্রুত সেলস (POS)' : 'Quick Sale'}
+                </span>
+                <div className="w-9 h-9 rounded-xl bg-white/15 flex items-center justify-center">
+                  <Receipt className="w-5 h-5 text-white" />
+                </div>
+              </div>
+              <div className="mt-3">
+                <div className="text-base sm:text-lg font-black leading-snug">
+                  {language === 'bn' ? 'নতুন বিক্রি এন্ট্রি' : 'New Sale Entry'}
+                </div>
+                <div className="text-[11px] text-emerald-100 mt-1 flex items-center gap-1 font-medium">
+                  <span>{language === 'bn' ? 'বিক্রি ও মানি রিসিট' : 'Sale & Money Receipt'}</span>
+                  <ArrowUpRight className="w-3.5 h-3.5" />
+                </div>
+              </div>
+            </button>
+
+            {/* Card 2: Stock & Selling Prices */}
+            <button
+              type="button"
+              onClick={() => onNavigate('stock', undefined, 'available')}
+              className="bg-white hover:border-blue-300 p-4 rounded-2xl border border-slate-200/80 shadow-sm transition text-left flex flex-col justify-between group cursor-pointer"
+            >
+              <div className="flex items-center justify-between w-full">
+                <span className="text-xs font-semibold text-slate-600">
+                  {language === 'bn' ? 'স্টক ও বিক্রয়মূল্য' : 'Stock & Sell Prices'}
+                </span>
+                <div className="w-9 h-9 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center group-hover:bg-blue-600 group-hover:text-white transition">
+                  <Package className="w-5 h-5" />
+                </div>
+              </div>
+              <div className="mt-2.5">
+                <div className="text-xl font-black text-slate-900 tabular-nums">
+                  {formatNumber(inStockProductsCount, language)}{' '}
+                  <span className="text-xs font-semibold text-slate-500">
+                    {language === 'bn' ? 'ধরনের পণ্য' : 'items'}
+                  </span>
+                </div>
+                <div className="text-[11px] text-emerald-700 font-semibold mt-1 tabular-nums">
+                  {language === 'bn'
+                    ? `মোট মজুদ: ${formatNumber(availableStockQty, language)} একক`
+                    : `In stock: ${formatNumber(availableStockQty, language)} units`}
+                </div>
+              </div>
+            </button>
+
+            {/* Card 3: Today's Sales */}
+            <button
+              type="button"
+              onClick={() => onNavigate('history')}
+              className="bg-white hover:border-emerald-300 p-4 rounded-2xl border border-slate-200/80 shadow-sm transition text-left flex flex-col justify-between group cursor-pointer"
+            >
+              <div className="flex items-center justify-between w-full">
+                <span className="text-xs font-semibold text-slate-600">
+                  {language === 'bn' ? 'চলমান দিনের বিক্রি' : "Today's Sales"}
+                </span>
+                <div className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center group-hover:bg-emerald-600 group-hover:text-white transition">
+                  <ShoppingBag className="w-5 h-5" />
+                </div>
+              </div>
+              <div className="mt-2.5">
+                <div className="text-xl font-black text-emerald-600 tabular-nums">
+                  {formatCurrency(todaySalesAmount, language)}
+                </div>
+                <div className="text-[11px] text-slate-500 font-medium mt-1 tabular-nums">
+                  {language === 'bn'
+                    ? `আজ ${formatNumber(todaySalesList.length, language)} টি বিক্রি (এডিটযোগ্য)`
+                    : `${todaySalesList.length} sales today (editable)`}
+                </div>
+              </div>
+            </button>
+
+            {/* Card 4: Past & All Sales History */}
+            <button
+              type="button"
+              onClick={() => onNavigate('history')}
+              className="bg-white hover:border-indigo-300 p-4 rounded-2xl border border-slate-200/80 shadow-sm transition text-left flex flex-col justify-between group cursor-pointer"
+            >
+              <div className="flex items-center justify-between w-full">
+                <span className="text-xs font-semibold text-slate-600">
+                  {language === 'bn' ? 'পুরানো ও সব হিস্ট্রি' : 'Full Sales History'}
+                </span>
+                <div className="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center group-hover:bg-indigo-600 group-hover:text-white transition">
+                  <BarChart3 className="w-5 h-5" />
+                </div>
+              </div>
+              <div className="mt-2.5">
+                <div className="text-xl font-black text-slate-900 tabular-nums">
+                  {formatNumber(sales.length, language)}{' '}
+                  <span className="text-xs font-semibold text-slate-500">
+                    {language === 'bn' ? 'টি রেকর্ড' : 'records'}
+                  </span>
+                </div>
+                <div className="text-[11px] text-indigo-600 font-semibold mt-1 flex items-center gap-0.5">
+                  <span>{language === 'bn' ? 'হিস্ট্রি ও রিসিট দেখুন' : 'View history & receipts'}</span>
+                  <ArrowUpRight className="w-3 h-3" />
+                </div>
+              </div>
+            </button>
+          </div>
+
+          {/* Today's Editable Sales List for Staff */}
+          <div className="bg-white rounded-2xl p-4 border border-slate-100 shadow-sm space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-slate-800">
+                  {language === 'bn'
+                    ? 'চলমান দিনের বিক্রি (এডিট ও মানি রিসিট)'
+                    : "Today's Sales (Edit & Money Receipt)"}
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  {language === 'bn'
+                    ? 'আজকের যেকোনো বিক্রি এডিট বা মানি রিসিট প্রিন্ট/শেয়ার করতে পারবেন'
+                    : 'Edit today’s entries or generate money receipts'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigate('history')}
+                className="text-xs text-blue-600 font-bold hover:underline flex items-center gap-1 cursor-pointer"
+              >
+                <span>{language === 'bn' ? 'পুরানো হিস্ট্রি দেখুন' : 'Past History'}</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            {todaySalesList.length === 0 ? (
+              <div className="py-6 px-4 text-center bg-slate-50 rounded-xl border border-dashed border-slate-200 space-y-2">
+                <p className="text-xs font-medium text-slate-600">
+                  {language === 'bn'
+                    ? 'আজকে এখনো কোনো বিক্রি এন্ট্রি হয়নি।'
+                    : 'No sales recorded today yet.'}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('sale')}
+                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold inline-flex items-center gap-1.5 shadow-xs transition cursor-pointer"
+                >
+                  <ShoppingBag className="w-3.5 h-3.5" />
+                  <span>{language === 'bn' ? 'প্রথম বিক্রি এন্ট্রি করুন' : 'Record First Sale'}</span>
+                </button>
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {todaySalesList.map((s) => (
+                  <div
+                    key={s.id}
+                    onClick={() => setDetailSale(s)}
+                    className="py-2.5 px-2 -mx-2 rounded-xl flex items-center justify-between gap-2 text-xs hover:bg-blue-50/60 cursor-pointer transition"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="font-bold text-slate-900 truncate">
+                        {s.productName}
+                        {s.color ? ` (${s.color})` : ''}
+                      </div>
+                      <div className="text-[11px] text-slate-500 mt-0.5 flex flex-wrap items-center gap-1.5">
+                        <span className="tabular-nums">{formatQty(s.qty, s.unit, language)}</span>
+                        <span>•</span>
+                        <span className="font-bold text-slate-800 tabular-nums">
+                          {formatCurrency(s.total, language)}
+                        </span>
+                        {s.customer && (
+                          <>
+                            <span>•</span>
+                            <span className="text-blue-600 font-medium">{s.customer}</span>
+                          </>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0" onClick={(e) => e.stopPropagation()}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (s.invoiceGroupId) {
+                            const grouped = sales.filter((item) => item.invoiceGroupId === s.invoiceGroupId);
+                            setInvoiceSales(grouped.length > 0 ? grouped : [s]);
+                          } else {
+                            setInvoiceSales([s]);
+                          }
+                        }}
+                        className="px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-lg text-[11px] font-bold flex items-center gap-1 transition cursor-pointer"
+                        title={language === 'bn' ? 'মানি রিসিট' : 'Money Receipt'}
+                      >
+                        <Receipt className="w-3.5 h-3.5" />
+                        <span className="hidden sm:inline">{language === 'bn' ? 'রিসিট' : 'Receipt'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openEditModal(s)}
+                        className="px-2.5 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded-lg text-[11px] font-bold flex items-center gap-1 transition cursor-pointer"
+                        title={language === 'bn' ? 'আজকের বিক্রি এডিট করুন' : "Edit today's sale"}
+                      >
+                        <Edit2 className="w-3.5 h-3.5" />
+                        <span>{language === 'bn' ? 'এডিট' : 'Edit'}</span>
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
+      ) : (
+        <>
+          {/* Admin / Manager Overview Strip (paired with Storefront Header above) */}
+          <div
+            className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-sm flex items-center justify-between gap-3"
+          >
+            <div>
+              <div className="flex items-center gap-2 text-xs text-slate-500 font-medium">
+                <span className="px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 font-bold text-[11px]">
+                  {roleText}
+                </span>
+                <span className="tabular-nums">{formatBengaliDate(todayStr, language)}</span>
+              </div>
+              <h2 className="text-lg font-extrabold text-slate-900 mt-1">
+                {language === 'bn' ? 'ব্যবসায়িক পরিস্থিতি' : 'Business Overview'}
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                {language === 'bn'
+                  ? 'আজকের বিক্রি, লাভ ও মজুদের লাইভ আপডেট'
+                  : "Today's sales, profit & inventory live update"}
+              </p>
+            </div>
 
-        <button
-          onClick={() => onNavigate('sale')}
-          className="px-3.5 py-2 bg-white text-blue-800 hover:bg-blue-50 active:scale-95 text-xs font-bold rounded-xl shadow transition flex items-center gap-1.5 shrink-0"
-        >
-          <span>{language === 'bn' ? 'নতুন বিক্রি' : 'New Sale'}</span>
-          <ArrowRight className="w-3.5 h-3.5" />
-        </button>
-      </div>
+            <button
+              onClick={() => onNavigate('sale')}
+              className="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 active:scale-95 text-white text-xs sm:text-sm font-bold rounded-xl shadow-sm transition flex items-center gap-1.5 shrink-0 whitespace-nowrap cursor-pointer"
+            >
+              <span>{language === 'bn' ? 'নতুন বিক্রি' : 'New Sale'}</span>
+              <ArrowRight className="w-4 h-4" />
+            </button>
+          </div>
 
       {/* 4 Stat Cards: 2x2 on mobile, 4 columns on desktop */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
@@ -590,6 +855,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
           </div>
         )}
       </div>
+      </>
+      )}
 
       {/* অল-টাইম ব্যবসায়িক সামারি ও সর্বমোট পণ্য ক্রয় হিসাব (All-Time Business Acquisition & Investment Summary) */}
       {!isViewer && (
@@ -963,7 +1230,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
         )}
       </div>
 
-      {/* Recent Sales Section */}
+      {/* Recent Sales Section (Admin / Manager — staff uses Today's Sales above) */}
+      {!isViewer && (
       <div className="bg-white rounded-2xl p-4 border border-slate-100 shadow-sm space-y-3">
         <div className="flex items-center justify-between">
           <div>
@@ -1039,6 +1307,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
           </div>
         )}
       </div>
+      )}
 
       {/* Sale Details Modal */}
       {detailSale && (
@@ -1057,6 +1326,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
           onEdit={(s) => openEditModal(s)}
           onDelete={(s) => handleDeleteSale(s)}
           canManage={canManage}
+          canEdit={canEditSale(detailSale)}
         />
       )}
 
@@ -1234,12 +1504,18 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">
                   {language === 'bn' ? 'বিক্রির তারিখ' : 'Sale Date'}
+                  {isViewer && (
+                    <span className="text-[10px] text-blue-600 font-semibold ml-1">
+                      ({language === 'bn' ? 'চলমান দিন লকড' : 'Today Locked'})
+                    </span>
+                  )}
                 </label>
                 <input
                   type="date"
+                  disabled={isViewer}
                   value={editDate}
                   onChange={(e) => setEditDate(e.target.value)}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs disabled:opacity-70 disabled:cursor-not-allowed"
                 />
               </div>
 

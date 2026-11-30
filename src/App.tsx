@@ -20,7 +20,7 @@ import { UpdateNotificationBanner } from './components/UpdateNotificationBanner'
 
 export default function App() {
   const { user, loading } = useAuth();
-  const { lowStockProducts, customerDues, supplierDues } = useStore();
+  const { lowStockProducts, customerDues, supplierDues, isViewer } = useStore();
   const { language } = useLanguage();
   const { themeId, activeTheme, customBg } = useTheme();
   const { isDesktop } = useViewMode();
@@ -33,6 +33,11 @@ export default function App() {
     subTab?: DuesSubTab,
     stockFilter?: 'available' | 'all' | 'zero'
   ) => {
+    if (isViewer && tab === 'dues') {
+      setCurrentTab('dashboard');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
     if (tab === 'dues' && subTab) {
       setDuesSubTab(subTab);
     }
@@ -111,7 +116,8 @@ export default function App() {
           <SaleEntryView onSuccessNavigate={() => setCurrentTab('history')} />
         )}
         {currentTab === 'history' && <SalesHistoryView />}
-        {currentTab === 'dues' && <CreditDuesView initialSubTab={duesSubTab} />}
+        {currentTab === 'dues' && !isViewer && <CreditDuesView initialSubTab={duesSubTab} />}
+        {currentTab === 'dues' && isViewer && <DashboardView onNavigate={handleNavigate} />}
       </main>
 
       {/* Offline Connectivity Notification */}

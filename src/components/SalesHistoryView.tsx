@@ -71,6 +71,8 @@ export const SalesHistoryView: React.FC = () => {
   const [selectedSaleIds, setSelectedSaleIds] = useState<string[]>([]);
 
   const targetId = currentShop?.id || user?.uid || '';
+  const todayStr = getTodayString();
+  const canEditSale = (sale: Sale) => canManage || (isViewer && sale.date === todayStr);
 
   const openReceiptForSale = (sale: Sale) => {
     if (sale.invoiceGroupId) {
@@ -149,9 +151,13 @@ export const SalesHistoryView: React.FC = () => {
 
   // Open Edit Sale Modal
   const openEditModal = (sale: Sale) => {
-    if (!canManage) {
+    if (!canEditSale(sale)) {
       showToast(
-        language === 'bn'
+        isViewer
+          ? language === 'bn'
+            ? 'কর্মচারীরা শুধুমাত্র চলমান দিনের (আজকের) বিক্রি এডিট করতে পারবেন। পুরানো দিনের হিসাব শুধু দেখা যাবে।'
+            : 'Staff can only edit today’s sales. Past days are view-only.'
+          : language === 'bn'
           ? 'শুধুমাত্র এডমিন বা ম্যানেজার বিক্রির হিসাব এডিট করতে পারেন'
           : 'Only Admin or Manager can edit sales records',
         'warning'
@@ -190,9 +196,13 @@ export const SalesHistoryView: React.FC = () => {
     e.preventDefault();
     if (!user || !targetId || !editingSale) return;
 
-    if (!canManage) {
+    if (!canEditSale(editingSale)) {
       showToast(
-        language === 'bn'
+        isViewer
+          ? language === 'bn'
+            ? 'পুরানো দিনের বিক্রি পরিবর্তন করার অনুমতি নেই'
+            : 'Past days sales cannot be edited by staff'
+          : language === 'bn'
           ? 'আপনার বিক্রি পরিবর্তন করার অনুমতি নেই'
           : 'You do not have permission to edit sales',
         'error'
@@ -256,7 +266,7 @@ export const SalesHistoryView: React.FC = () => {
           subtotal: rawSubtotal,
           discount: discountNum,
           total: totalAmount,
-          date: editDate,
+          date: isViewer ? editingSale.date : editDate,
           payment: editPayment,
           paymentMethod:
             editPayment === 'বাকি'
@@ -353,15 +363,15 @@ export const SalesHistoryView: React.FC = () => {
 
   return (
     <div className="space-y-4 pb-4">
-      {/* Viewer Notice */}
+      {/* Staff Sales History Notice */}
       {isViewer && (
-        <div className="p-3 bg-amber-50 border border-amber-200 rounded-2xl flex items-center gap-2.5 text-xs text-amber-800">
-          <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0" />
+        <div className="p-3 bg-blue-50 border border-blue-200 rounded-2xl flex items-center gap-2.5 text-xs text-blue-900">
+          <ShieldAlert className="w-4 h-4 text-blue-600 shrink-0" />
           <span>
-            <strong>{language === 'bn' ? 'ভিউয়ার মোড:' : 'Viewer Mode:'}</strong>{' '}
+            <strong>{language === 'bn' ? 'কর্মচারী অনুমতি:' : 'Staff Access:'}</strong>{' '}
             {language === 'bn'
-              ? 'আপনি বিক্রির হিসাব দেখতে পারবেন, তবে কোনো পরিবর্তন বা মুছে ফেলার অনুমতি নেই।'
-              : 'You can view sales records, but editing or deleting is not permitted.'}
+              ? 'আপনি চলমান দিনের (আজকের) বিক্রি এডিট এবং যেকোনো দিনের মানি রিসিট তৈরি করতে পারবেন। পুরানো দিনের বিক্রি শুধুমাত্র দেখা যাবে।'
+              : 'You can edit today’s sales and generate money receipts for any sale. Past days’ sales are view-only.'}
           </span>
         </div>
       )}
@@ -471,6 +481,38 @@ export const SalesHistoryView: React.FC = () => {
             }
             className="w-full pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-1 focus:ring-blue-500"
           />
+        </div>
+
+        {/* Quick Day Filter: Today vs All History */}
+        <div className="grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              setFromDate(todayStr);
+              setToDate(todayStr);
+            }}
+            className={`py-1.5 px-2.5 rounded-xl text-xs font-bold border transition whitespace-nowrap ${
+              fromDate === todayStr && toDate === todayStr
+                ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                : 'bg-blue-50/60 text-blue-800 border-blue-200 hover:bg-blue-100'
+            }`}
+          >
+            {language === 'bn' ? 'চলমান দিন (আজকের বিক্রি)' : "Today's Sales"}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setFromDate('');
+              setToDate('');
+            }}
+            className={`py-1.5 px-2.5 rounded-xl text-xs font-bold border transition whitespace-nowrap ${
+              !fromDate && !toDate
+                ? 'bg-slate-800 text-white border-slate-800 shadow-xs'
+                : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+            }`}
+          >
+            {language === 'bn' ? 'সব দিনের হিস্ট্রি' : 'All Dates History'}
+          </button>
         </div>
 
         {/* Date Ranges */}
@@ -724,23 +766,30 @@ export const SalesHistoryView: React.FC = () => {
                           >
                             <Receipt className="w-3.5 h-3.5" />
                           </button>
+                          {canEditSale(sale) ? (
+                            <button
+                              onClick={() => openEditModal(sale)}
+                              title={language === 'bn' ? 'বিক্রি এডিট / সংশোধন করুন' : 'Edit sale record'}
+                              className="p-1.5 text-blue-600 hover:bg-blue-50 rounded-lg transition"
+                            >
+                              <Edit2 className="w-3.5 h-3.5" />
+                            </button>
+                          ) : isViewer ? (
+                            <span
+                              className="text-[10px] font-medium text-slate-400 px-1.5 py-0.5 bg-slate-100 rounded-md"
+                              title={language === 'bn' ? 'পুরানো দিনের বিক্রি শুধুমাত্র দেখা যাবে' : 'Past day view-only'}
+                            >
+                              {language === 'bn' ? 'শুধু দেখা' : 'View'}
+                            </span>
+                          ) : null}
                           {canManage && (
-                            <>
-                              <button
-                                onClick={() => openEditModal(sale)}
-                                title={language === 'bn' ? 'বিক্রি এডিট / সংশোধন করুন' : 'Edit sale record'}
-                                className="p-1.5 text-blue-600 hover:bg-blue-50 rounded-lg transition"
-                              >
-                                <Edit2 className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                onClick={() => handleDelete(sale)}
-                                title={language === 'bn' ? 'বিক্রি মুছুন ও স্টক ফেরত নিন' : 'Delete sale & restore stock'}
-                                className="p-1.5 text-rose-500 hover:bg-rose-50 rounded-lg transition"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </>
+                            <button
+                              onClick={() => handleDelete(sale)}
+                              title={language === 'bn' ? 'বিক্রি মুছুন ও স্টক ফেরত নিন' : 'Delete sale & restore stock'}
+                              className="p-1.5 text-rose-500 hover:bg-rose-50 rounded-lg transition"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
                           )}
                         </div>
                       </td>
@@ -765,6 +814,7 @@ export const SalesHistoryView: React.FC = () => {
           onEdit={(s) => openEditModal(s)}
           onDelete={(s) => handleDelete(s)}
           canManage={canManage}
+          canEdit={canEditSale(detailSale)}
         />
       )}
 
@@ -950,13 +1000,19 @@ export const SalesHistoryView: React.FC = () => {
                   <div>
                     <label className="block font-semibold text-slate-700 mb-1">
                       {language === 'bn' ? 'বিক্রির তারিখ' : 'Sale Date'} <span className="text-rose-500">*</span>
+                      {isViewer && (
+                        <span className="text-[10px] text-blue-600 font-semibold ml-1">
+                          ({language === 'bn' ? 'আজকের তারিখ' : 'Today'})
+                        </span>
+                      )}
                     </label>
                     <input
                       type="date"
                       required
+                      disabled={isViewer}
                       value={editDate}
                       onChange={(e) => setEditDate(e.target.value)}
-                      className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:opacity-70 disabled:cursor-not-allowed"
                     />
                   </div>
                 </div>

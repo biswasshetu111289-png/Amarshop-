@@ -32,6 +32,7 @@ interface SaleDetailsModalProps {
   onEdit?: (sale: Sale) => void;
   onDelete?: (sale: Sale) => void;
   canManage: boolean;
+  canEdit?: boolean;
 }
 
 export const SaleDetailsModal: React.FC<SaleDetailsModalProps> = ({
@@ -41,7 +42,9 @@ export const SaleDetailsModal: React.FC<SaleDetailsModalProps> = ({
   onEdit,
   onDelete,
   canManage,
+  canEdit,
 }) => {
+  const allowEdit = canEdit !== undefined ? canEdit : canManage;
   const { language } = useLanguage();
 
   const paidAmt =
@@ -246,17 +249,23 @@ export const SaleDetailsModal: React.FC<SaleDetailsModalProps> = ({
         {/* Action Footer Bar */}
         <div className="p-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-1.5">
-            {canManage && onEdit && (
+            {allowEdit && onEdit ? (
               <button
                 onClick={() => {
                   onClose();
                   onEdit(sale);
                 }}
-                className="px-3 py-2 bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 rounded-xl text-xs font-bold transition flex items-center gap-1"
+                className="px-3 py-2 bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 rounded-xl text-xs font-bold transition flex items-center gap-1 cursor-pointer"
               >
                 <Edit2 className="w-3.5 h-3.5 text-blue-600" />
                 <span>এডিট</span>
               </button>
+            ) : (
+              !canManage && (
+                <span className="text-[10px] text-slate-500 font-semibold px-2 py-1 bg-slate-100 rounded-lg border border-slate-200">
+                  {language === 'bn' ? 'পুরানো দিন (শুধু দেখা)' : 'Past date (View only)'}
+                </span>
+              )
             )}
 
             {canManage && onDelete && (
@@ -265,7 +274,7 @@ export const SaleDetailsModal: React.FC<SaleDetailsModalProps> = ({
                   onClose();
                   onDelete(sale);
                 }}
-                className="px-2.5 py-2 bg-white border border-rose-200 text-rose-600 hover:bg-rose-50 rounded-xl text-xs font-bold transition"
+                className="px-2.5 py-2 bg-white border border-rose-200 text-rose-600 hover:bg-rose-50 rounded-xl text-xs font-bold transition cursor-pointer"
               >
                 <Trash2 className="w-3.5 h-3.5" />
               </button>

@@ -3,6 +3,7 @@ import { LayoutDashboard, Boxes, ShoppingCart, History, BookOpen } from 'lucide-
 import { formatNumber } from '../utils/formatters';
 import { useLanguage } from '../context/LanguageContext';
 import { useTheme } from '../context/ThemeContext';
+import { useStore } from '../context/StoreContext';
 
 export type NavTab = 'dashboard' | 'stock' | 'sale' | 'history' | 'dues';
 
@@ -21,24 +22,29 @@ export const BottomNav: React.FC<BottomNavProps> = ({
 }) => {
   const { language } = useLanguage();
   const { activeTheme, themeId, customBg } = useTheme();
+  const { isViewer } = useStore();
 
   const tabs = [
     {
       id: 'dashboard' as NavTab,
-      label: language === 'en' ? 'Dashboard' : 'হোম',
+      label: isViewer
+        ? language === 'en' ? 'Desk' : 'সেলস ডেস্ক'
+        : language === 'en' ? 'Dashboard' : 'হোম',
       icon: LayoutDashboard,
       badge: 0,
     },
     {
       id: 'stock' as NavTab,
-      label: language === 'en' ? 'Stock' : 'স্টক',
+      label: isViewer
+        ? language === 'en' ? 'Stock & Price' : 'স্টক ও দাম'
+        : language === 'en' ? 'Stock' : 'স্টক',
       icon: Boxes,
       badge: lowStockCount,
       badgeColor: 'bg-rose-500',
     },
     {
       id: 'sale' as NavTab,
-      label: language === 'en' ? 'Sale' : 'সেল',
+      label: language === 'en' ? 'Sale' : 'নতুন বিক্রি',
       icon: ShoppingCart,
       isPrimaryAction: true,
       badge: 0,
@@ -49,13 +55,17 @@ export const BottomNav: React.FC<BottomNavProps> = ({
       icon: History,
       badge: 0,
     },
-    {
-      id: 'dues' as NavTab,
-      label: language === 'en' ? 'Accounts' : 'হিসাব ও বাকি',
-      icon: BookOpen,
-      badge: duesCount,
-      badgeColor: 'bg-amber-500',
-    },
+    ...(!isViewer
+      ? [
+          {
+            id: 'dues' as NavTab,
+            label: language === 'en' ? 'Accounts' : 'হিসাব ও বাকি',
+            icon: BookOpen,
+            badge: duesCount,
+            badgeColor: 'bg-amber-500',
+          },
+        ]
+      : []),
   ];
 
   const isDark = activeTheme.isDark;

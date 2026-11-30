@@ -25,14 +25,14 @@ export const DesktopNav: React.FC<DesktopNavProps> = ({
   const navItems = [
     {
       id: 'dashboard' as const,
-      labelBn: 'ড্যাশবোর্ড',
-      labelEn: 'Dashboard',
+      labelBn: isViewer ? 'সেলস ডেস্ক' : 'ড্যাশবোর্ড',
+      labelEn: isViewer ? 'Staff Desk' : 'Dashboard',
       icon: <LayoutDashboard className="w-4 h-4" />,
     },
     {
       id: 'stock' as const,
-      labelBn: 'স্টক ও পণ্য তালিকা',
-      labelEn: 'Stock & Inventory',
+      labelBn: isViewer ? 'স্টক ও বিক্রয়মূল্য' : 'স্টক ও পণ্য তালিকা',
+      labelEn: isViewer ? 'Stock & Price' : 'Stock & Inventory',
       icon: <Package className="w-4 h-4" />,
       badge: lowStockCount > 0 ? lowStockCount : undefined,
       badgeColor: 'bg-rose-500 text-white',
@@ -46,22 +46,26 @@ export const DesktopNav: React.FC<DesktopNavProps> = ({
     },
     {
       id: 'history' as const,
-      labelBn: 'বিক্রির খাতা ও হিস্ট্রি',
+      labelBn: isViewer ? 'বিক্রি হিস্ট্রি' : 'বিক্রির খাতা ও হিস্ট্রি',
       labelEn: 'Sales History',
       icon: <History className="w-4 h-4" />,
     },
-    {
-      id: 'dues' as const,
-      labelBn: 'হিসাব ও বাকি খাতা',
-      labelEn: 'Accounts & Dues',
-      icon: <BookOpen className="w-4 h-4" />,
-      badge: duesCount > 0 ? duesCount : undefined,
-      badgeColor: 'bg-amber-500 text-white',
-    },
+    ...(!isViewer
+      ? [
+          {
+            id: 'dues' as const,
+            labelBn: 'হিসাব ও বাকি খাতা',
+            labelEn: 'Accounts & Dues',
+            icon: <BookOpen className="w-4 h-4" />,
+            badge: duesCount > 0 ? duesCount : undefined,
+            badgeColor: 'bg-amber-500 text-white',
+          },
+        ]
+      : []),
   ];
 
   return (
-    <div className="bg-white border-b border-slate-200/80 shadow-xs sticky top-[57px] z-30 transition-all">
+    <div className="bg-white border-b border-slate-200/80 shadow-xs sticky top-0 z-30 transition-all">
       <div className="max-w-7xl mx-auto px-6 py-2.5 flex items-center justify-between">
         {/* Navigation Tabs */}
         <div className="flex items-center gap-1.5 sm:gap-2">
@@ -74,7 +78,7 @@ export const DesktopNav: React.FC<DesktopNavProps> = ({
                   key={item.id}
                   type="button"
                   onClick={() => onSelectTab(item.id)}
-                  className={`px-3.5 py-1.5 rounded-xl font-bold text-xs flex items-center gap-1.5 transition active:scale-95 shadow-xs cursor-pointer ${
+                  className={`px-3.5 py-1.5 rounded-xl font-bold text-xs flex items-center gap-1.5 transition active:scale-95 shadow-xs cursor-pointer whitespace-nowrap shrink-0 ${
                     isActive
                       ? 'bg-blue-700 text-white shadow-blue-500/20'
                       : 'bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white'
@@ -91,7 +95,7 @@ export const DesktopNav: React.FC<DesktopNavProps> = ({
                 key={item.id}
                 type="button"
                 onClick={() => onSelectTab(item.id)}
-                className={`px-3 py-1.5 rounded-xl font-bold text-xs flex items-center gap-2 transition active:scale-95 relative cursor-pointer ${
+                className={`px-3 py-1.5 rounded-xl font-bold text-xs flex items-center gap-2 transition active:scale-95 relative cursor-pointer whitespace-nowrap shrink-0 ${
                   isActive
                     ? 'bg-slate-900 text-white shadow-sm'
                     : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
@@ -115,7 +119,7 @@ export const DesktopNav: React.FC<DesktopNavProps> = ({
 
         {/* Desktop Quick Summary Widget */}
         <div className="hidden lg:flex items-center gap-4 text-xs">
-          <div className="flex items-center gap-2 bg-emerald-50 px-3 py-1 rounded-xl border border-emerald-100 text-emerald-900">
+          <div className="flex items-center gap-2 bg-emerald-50 px-3 py-1 rounded-xl border border-emerald-100 text-emerald-900 tabular-nums">
             <ShoppingBag className="w-3.5 h-3.5 text-emerald-600" />
             <span className="text-slate-600 font-medium">
               {language === 'bn' ? 'আজকের সেল:' : "Today's Sales:"}
@@ -126,7 +130,7 @@ export const DesktopNav: React.FC<DesktopNavProps> = ({
           </div>
 
           {!isViewer && (
-            <div className="flex items-center gap-2 bg-indigo-50 px-3 py-1 rounded-xl border border-indigo-100 text-indigo-900">
+            <div className="flex items-center gap-2 bg-indigo-50 px-3 py-1 rounded-xl border border-indigo-100 text-indigo-900 tabular-nums">
               <span className="text-slate-600 font-medium">
                 {language === 'bn' ? 'নিট লাভ:' : 'Net Profit:'}
               </span>
