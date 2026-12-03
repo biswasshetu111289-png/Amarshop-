@@ -13,7 +13,8 @@ import {
   formatPaymentMethod,
   toBengaliNumber,
 } from '../utils/formatters';
-import { CustomerDueSummary, PAYMENT_METHODS } from '../types';
+import { CustomerDueSummary, PAYMENT_METHODS, Sale } from '../types';
+import { InvoiceModal } from './InvoiceModal';
 import confetti from 'canvas-confetti';
 import {
   BookOpen,
@@ -90,6 +91,10 @@ export const CreditDuesView: React.FC<CreditDuesViewProps> = ({ initialSubTab = 
   const [collectDate, setCollectDate] = useState<string>(() => new Date().toISOString().split('T')[0]);
   const [collectNotes, setCollectNotes] = useState<string>('');
   const [submittingCollection, setSubmittingCollection] = useState(false);
+
+  // Due Statement Money Receipt Modal State
+  const [dueStatementCustomer, setDueStatementCustomer] = useState<CustomerDueSummary | null>(null);
+  const [singleInvoiceSales, setSingleInvoiceSales] = useState<Sale[] | null>(null);
 
   const targetId = currentShop?.id || user?.uid || '';
 
@@ -409,26 +414,38 @@ export const CreditDuesView: React.FC<CreditDuesViewProps> = ({ initialSubTab = 
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2.5">
-                    <div className="text-right">
+                  <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+                    <div className="text-right mr-1">
                       <span className="text-[10px] text-slate-400 block">{language === 'bn' ? 'মোট বাকি' : 'Total Due'}</span>
-                      <span className="text-sm md:text-base font-black text-rose-600 block">
+                      <span className="text-sm md:text-base font-black text-rose-600 block tabular-nums">
                         {formatCurrency(item.totalDue, language)}
                       </span>
                     </div>
 
                     <button
+                      type="button"
+                      onClick={() => setDueStatementCustomer(item)}
+                      title={language === 'bn' ? 'মোট বাকি বিলের মানি রিসিট ও তাগাদা পাঠান' : 'Send Total Due Statement & Money Receipt'}
+                      className="px-2.5 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-xl text-xs font-bold transition flex items-center gap-1 shrink-0 whitespace-nowrap cursor-pointer"
+                    >
+                      <Receipt className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">{language === 'bn' ? 'বাকি রিসিট' : 'Due Receipt'}</span>
+                    </button>
+
+                    <button
+                      type="button"
                       onClick={() => openCollectionModal(item)}
                       title={language === 'bn' ? 'বাকি আদায় বা পরিশোধ গ্রহণ করুন' : 'Collect due payment'}
-                      className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white rounded-xl text-xs font-bold transition flex items-center gap-1 shadow-xs shrink-0 cursor-pointer"
+                      className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white rounded-xl text-xs font-bold transition flex items-center gap-1 shadow-xs shrink-0 whitespace-nowrap cursor-pointer"
                     >
                       <Coins className="w-3.5 h-3.5" />
                       <span className="hidden sm:inline">{language === 'bn' ? 'বাকি আদায়' : 'Collect'}</span>
                     </button>
 
                     <button
+                      type="button"
                       onClick={() => toggleExpand(item.customer)}
-                      className="p-1.5 text-slate-400 hover:text-slate-600 rounded-lg hover:bg-slate-100"
+                      className="p-1.5 text-slate-400 hover:text-slate-600 rounded-lg hover:bg-slate-100 cursor-pointer"
                     >
                       {isExpanded ? (
                         <ChevronUp className="w-4 h-4" />
@@ -442,11 +459,23 @@ export const CreditDuesView: React.FC<CreditDuesViewProps> = ({ initialSubTab = 
                 {/* Expanded Detailed Breakdown of Outstanding Invoices */}
                 {isExpanded && (
                   <div className="border-t border-slate-100 bg-slate-50/70 p-3 space-y-2 text-xs">
-                    <div className="font-semibold text-slate-600 text-[11px] flex items-center justify-between">
-                      <span>{language === 'bn' ? 'বাকির বিস্তারিত বিবরণী:' : 'Outstanding Invoices:'}</span>
+                    <div className="font-semibold text-slate-600 text-[11px] flex flex-wrap items-center justify-between gap-2">
                       <span>
-                        {formatNumber(item.sales.length, language)} {language === 'bn' ? 'টি আইটেম' : 'items'}
+                        {language === 'bn' ? 'বাকির বিস্তারিত বিবরণী:' : 'Outstanding Invoices:'}{' '}
+                        ({formatNumber(item.sales.length, language)} {language === 'bn' ? 'টি আইটেম' : 'items'})
                       </span>
+                      <button
+                        type="button"
+                        onClick={() => setDueStatementCustomer(item)}
+                        className="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-[11px] font-bold flex items-center gap-1 shadow-2xs transition whitespace-nowrap cursor-pointer"
+                      >
+                        <Receipt className="w-3 h-3" />
+                        <span>
+                          {language === 'bn'
+                            ? 'মোট বাকি রিসিট ও হোয়াটসঅ্যাপে পাঠান'
+                            : 'Send Combined Due Receipt'}
+                        </span>
+                      </button>
                     </div>
 
                     <div className="space-y-1.5">
@@ -504,21 +533,31 @@ export const CreditDuesView: React.FC<CreditDuesViewProps> = ({ initialSubTab = 
                               )}
                             </div>
 
-                            <div className="text-right shrink-0">
-                              <span className="font-bold text-rose-600 block">
-                                {formatCurrency(invoiceDue, language)}
-                              </span>
-                              <span
-                                className={`text-[9px] px-1.5 py-0.2 rounded font-semibold ${
-                                  sale.payment === 'আংশিক'
-                                    ? 'bg-blue-50 text-blue-700'
-                                    : 'bg-rose-50 text-rose-700'
-                                }`}
+                            <div className="flex items-center gap-2 shrink-0">
+                              <div className="text-right">
+                                <span className="font-bold text-rose-600 block tabular-nums">
+                                  {formatCurrency(invoiceDue, language)}
+                                </span>
+                                <span
+                                  className={`text-[9px] px-1.5 py-0.2 rounded font-semibold ${
+                                    sale.payment === 'আংশিক'
+                                      ? 'bg-blue-50 text-blue-700'
+                                      : 'bg-rose-50 text-rose-700'
+                                  }`}
+                                >
+                                  {sale.payment === 'আংশিক'
+                                    ? (language === 'bn' ? 'আংশিক বাকি' : 'Partial Due')
+                                    : (language === 'bn' ? 'বাকি' : 'Due')}
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => setSingleInvoiceSales([sale])}
+                                title={language === 'bn' ? 'এই চালানের একক রিসিট দেখুন' : 'View single item receipt'}
+                                className="p-1.5 text-slate-500 hover:text-indigo-700 hover:bg-indigo-50 rounded-lg transition cursor-pointer"
                               >
-                                {sale.payment === 'আংশিক'
-                                  ? (language === 'bn' ? 'আংশিক বাকি' : 'Partial Due')
-                                  : (language === 'bn' ? 'বাকি' : 'Due')}
-                              </span>
+                                <Receipt className="w-3.5 h-3.5" />
+                              </button>
                             </div>
                           </div>
                         );
@@ -744,6 +783,33 @@ export const CreditDuesView: React.FC<CreditDuesViewProps> = ({ initialSubTab = 
             </form>
           </div>
         </div>
+      )}
+
+      {/* Customer Combined Due Statement & Money Receipt Modal */}
+      {dueStatementCustomer && dueStatementCustomer.sales.length > 0 && (
+        <InvoiceModal
+          mode="due_statement"
+          sales={dueStatementCustomer.sales}
+          customerNameOverride={dueStatementCustomer.customer}
+          customerPhoneOverride={dueStatementCustomer.phone}
+          shopName={currentShop?.name}
+          shopPhone={currentShop?.phone}
+          shopAddress={currentShop?.address}
+          logoUrl={currentShop?.logoUrl}
+          onClose={() => setDueStatementCustomer(null)}
+        />
+      )}
+
+      {/* Individual Due Sale Receipt Modal */}
+      {singleInvoiceSales && singleInvoiceSales.length > 0 && (
+        <InvoiceModal
+          sales={singleInvoiceSales}
+          shopName={currentShop?.name}
+          shopPhone={currentShop?.phone}
+          shopAddress={currentShop?.address}
+          logoUrl={currentShop?.logoUrl}
+          onClose={() => setSingleInvoiceSales(null)}
+        />
       )}
     </div>
   );

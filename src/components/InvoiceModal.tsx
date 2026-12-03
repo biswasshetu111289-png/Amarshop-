@@ -8,6 +8,7 @@ import {
   formatPaymentMethod,
   formatPaymentType,
   formatQty,
+  getTodayString,
   toBengaliNumber,
 } from '../utils/formatters';
 import { useToast } from '../context/ToastContext';
@@ -27,6 +28,9 @@ import {
 interface InvoiceModalProps {
   sale?: Sale;
   sales?: Sale[];
+  mode?: 'sale' | 'due_statement';
+  customerNameOverride?: string;
+  customerPhoneOverride?: string;
   shopName?: string;
   shopPhone?: string;
   shopAddress?: string;
@@ -38,6 +42,9 @@ interface InvoiceModalProps {
 export const InvoiceModal: React.FC<InvoiceModalProps> = ({
   sale,
   sales,
+  mode = 'sale',
+  customerNameOverride,
+  customerPhoneOverride,
   shopName = 'আমার দোকান',
   shopPhone = '',
   shopAddress = '',
@@ -47,27 +54,40 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
 }) => {
   const { language } = useLanguage();
   const { showToast } = useToast();
+  const isDueStatement = mode === 'due_statement';
 
   const items = useMemo<Sale[]>(() => {
-    if (sales && sales.length > 0) return sales;
-    if (sale) return [sale];
-    return [];
-  }, [sale, sales]);
+    const raw = sales && sales.length > 0 ? sales : sale ? [sale] : [];
+    if (isDueStatement) {
+      return [...raw].sort((a, b) => (a.date || '').localeCompare(b.date || ''));
+    }
+    return raw;
+  }, [sale, sales, isDueStatement]);
 
   const primary = items[0];
 
   const [whatsappPhone, setWhatsappPhone] = useState(
-    () => items.find((s) => s.customerPhone?.trim())?.customerPhone || ''
+    () =>
+      customerPhoneOverride?.trim() ||
+      items.find((s) => s.customerPhone?.trim())?.customerPhone ||
+      ''
   );
   const [copied, setCopied] = useState(false);
   const [printMode, setPrintMode] = useState<'official' | 'thermal'>('official');
   const [posPaperWidth, setPosPaperWidth] = useState<'80mm' | '58mm'>('80mm');
-  const [receiptNote, setReceiptNote] = useState(
-    () =>
+  const [receiptNote, setReceiptNote] = useState(() => {
+    const existingNote =
       items.find((s) => s.collectionNotes?.trim() || s.notes?.trim())?.collectionNotes ||
       items.find((s) => s.notes?.trim())?.notes ||
-      ''
-  );
+      '';
+    if (existingNote) return existingNote;
+    if (isDueStatement) {
+      return language === 'bn'
+        ? 'সম্মানিত গ্রাহক, অনুগ্রহ করে সুবিধাজনক সময়ে উপরের বকেয়া টাকা পরিশোধ করার জন্য অনুরোধ করা হলো।'
+        : 'Dear valued customer, kindly settle the outstanding due balance at your earliest convenience.';
+    }
+    return '';
+  });
 
   // Isolate receipt portal when modal is open so browser Print / PDF never prints background app height
   useEffect(() => {
@@ -80,7 +100,10 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
 
   if (!primary) return null;
 
-  const receiptNo = primary.invoiceGroupId
+  const statementDate = getTodayString();
+  const receiptNo = isDueStatement
+    ? `DUE-${statementDate.replace(/-/g, '').slice(-6)}`
+    : primary.invoiceGroupId
     ? primary.invoiceGroupId
     : `MR-${primary.id ? primary.id.slice(-6).toUpperCase() : Date.now().toString().slice(-6)}`;
 
@@ -88,9 +111,13 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
     logoUrl || '/assets/aistudio/file_00000000c2a882309c8990fa8c4569eb_c897d5b0.png';
 
   const customerName =
+    customerNameOverride?.trim() ||
     items.find((s) => s.customer?.trim())?.customer?.trim() ||
     (language === 'bn' ? 'সাধারণ ক্রেতা' : 'Walk-in Customer');
-  const customerPhone = items.find((s) => s.customerPhone?.trim())?.customerPhone?.trim() || '';
+  const customerPhone =
+    customerPhoneOverride?.trim() ||
+    items.find((s) => s.customerPhone?.trim())?.customerPhone?.trim() ||
+    '';
 
   const grossSubtotal =
     Math.round(
@@ -152,10 +179,61 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
       : 'Due / Credit';
 
   const collectionDate = items.find((s) => s.collectionDate)?.collectionDate;
-  const wordsText = amountInWords(grandTotal, language);
+  const wordsText = amountInWords(isDueStatement ? totalDue : grandTotal, language);
 
   // Format Text Receipt for WhatsApp / SMS / Messenger
   const generateReceiptText = () => {
+    if (isDueStatement) {
+      const dueItemLines = items.map((item, idx) => {
+        const no = toBengaliNumber(idx + 1);
+        const colorText = item.color ? ` (${item.color})` : '';
+        const itemPaid =
+          item.paidAmount !== undefined
+            ? Number(item.paidAmount || 0)
+            : item.payment === 'নগদ'
+            ? Number(item.total || 0)
+            : 0;
+        const itemDue =
+          item.dueAmount !== undefined
+            ? Number(item.dueAmount || 0)
+            : item.payment === 'বাকি'
+            ? Number(item.total || 0)
+            : 0;
+        const paidPart =
+          itemPaid > 0 ? ` | জমা: ৳ ${itemPaid.toLocaleString('en-US')}` : '';
+        return `${no}. [${formatBengaliDate(item.date, 'bn')}] ${item.productName}${colorText}\n   ${formatQty(item.qty, item.unit, 'bn')} × ৳ ${Number(item.price).toLocaleString('en-US')} = ৳ ${Number(item.total).toLocaleString('en-US')}${paidPart} | *বাকি: ৳ ${itemDue.toLocaleString('en-US')}*`;
+      });
+
+      const lines = [
+        `🧾 *বকেয়া বিল স্টেটমেন্ট ও মানি রিসিট*`,
+        `🏪 *${shopName}*`,
+        shopAddress ? `📍 ${shopAddress}` : '',
+        shopPhone ? `📞 ${shopPhone}` : '',
+        `━━━━━━━━━━━━━━━━━━━━`,
+        `📄 স্টেটমেন্ট নং: #${receiptNo}`,
+        `📅 তারিখ: ${formatBengaliDate(statementDate, 'bn')}`,
+        `👤 সম্মানিত গ্রাহক: ${customerName}`,
+        customerPhone ? `📱 মোবাইল: ${customerPhone}` : '',
+        `━━━━━━━━━━━━━━━━━━━━`,
+        `প্রিয় গ্রাহক, আপনার নিকট মোট বকেয়া বিলের বিস্তারিত হিসাব নিচে দেওয়া হলো:`,
+        ``,
+        `📦 *বকেয়া লেনদেনের বিবরণ (${toBengaliNumber(items.length)} টি আইটেম):*`,
+        ...dueItemLines,
+        `━━━━━━━━━━━━━━━━━━━━`,
+        `🧾 মোট বিল: ৳ ${grandTotal.toLocaleString('en-US')}`,
+        totalPaid > 0
+          ? `✅ এ পর্যন্ত পরিশোধিত: ৳ ${totalPaid.toLocaleString('en-US')}`
+          : '',
+        `⚠️ *সর্বমোট বকেয়া পাওনা:* ৳ ${totalDue.toLocaleString('en-US')}`,
+        `🗣️ কথায় (বকেয়া): ${amountInWords(totalDue, 'bn')}`,
+        receiptNote.trim() ? `📝 বার্তা: ${receiptNote.trim()}` : '',
+        `━━━━━━━━━━━━━━━━━━━━`,
+        `বকেয়া টাকা পরিশোধ করে আমাদের সহযোগিতা করুন। ধন্যবাদ!`,
+      ].filter(Boolean);
+
+      return lines.join('\n');
+    }
+
     const itemLines = items.map((item, idx) => {
       const no = toBengaliNumber(idx + 1);
       const colorText = item.color ? ` (${item.color})` : '';
@@ -329,17 +407,33 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
               </div>
 
               <div className={`${isForPrint ? 'text-right' : 'sm:text-right'} shrink-0`}>
-                <div className="inline-block px-3 py-1 bg-slate-900 text-white rounded-lg text-[11px] font-black tracking-wider uppercase">
-                  {language === 'bn' ? 'মানি রিসিট / MONEY RECEIPT' : 'MONEY RECEIPT'}
+                <div
+                  className={`inline-block px-3 py-1 text-white rounded-lg text-[11px] font-black tracking-wider uppercase ${
+                    isDueStatement ? 'bg-rose-700' : 'bg-slate-900'
+                  }`}
+                >
+                  {isDueStatement
+                    ? language === 'bn'
+                      ? 'বকেয়া মানি রিসিট / DUE STATEMENT'
+                      : 'DUE BILL STATEMENT'
+                    : language === 'bn'
+                    ? 'মানি রিসিট / MONEY RECEIPT'
+                    : 'MONEY RECEIPT'}
                 </div>
                 <div className="mt-1.5 space-y-0.5 text-[11px]">
                   <p className="font-bold text-slate-800">
-                    {language === 'bn' ? 'রিসিট নং:' : 'Receipt No:'}{' '}
+                    {language === 'bn'
+                      ? isDueStatement
+                        ? 'স্টেটমেন্ট নং:'
+                        : 'রিসিট নং:'
+                      : isDueStatement
+                      ? 'Statement No:'
+                      : 'Receipt No:'}{' '}
                     <span className="font-mono text-indigo-800">#{receiptNo}</span>
                   </p>
                   <p className="text-slate-600 font-medium">
                     {language === 'bn' ? 'তারিখ:' : 'Date:'}{' '}
-                    {formatBengaliDate(primary.date, language)}
+                    {formatBengaliDate(isDueStatement ? statementDate : primary.date, language)}
                   </p>
                 </div>
               </div>
@@ -354,7 +448,13 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
               <div className="space-y-0.5">
                 <div>
                   <span className="text-[10px] uppercase tracking-wider text-slate-400 font-bold block">
-                    {language === 'bn' ? 'ক্রেতার নাম (Received From)' : 'Received With Thanks From'}
+                    {isDueStatement
+                      ? language === 'bn'
+                        ? 'সম্মানিত গ্রাহকের নাম (Customer)'
+                        : 'Customer Statement For'
+                      : language === 'bn'
+                      ? 'ক্রেতার নাম (Received From)'
+                      : 'Received With Thanks From'}
                   </span>
                   <span className="text-sm font-extrabold text-slate-900">{customerName}</span>
                 </div>
@@ -366,30 +466,48 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
               </div>
 
               <div className={`${isForPrint ? 'text-right' : 'sm:text-right'} space-y-0.5`}>
-                <div>
-                  <span className="text-[10px] uppercase tracking-wider text-slate-400 font-bold block">
-                    {language === 'bn' ? 'পেমেন্ট অবস্থা ও মাধ্যম' : 'Payment Status & Method'}
-                  </span>
-                  <span
-                    className={`inline-block mt-0.5 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
-                      totalDue <= 0
-                        ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
-                        : totalPaid > 0
-                        ? 'bg-blue-50 text-blue-800 border-blue-300'
-                        : 'bg-amber-50 text-amber-800 border-amber-300'
-                    }`}
-                  >
-                    {statusText}
-                  </span>
-                </div>
-                <p className="text-[11px] text-slate-600 font-semibold">
-                  {language === 'bn' ? 'মাধ্যম:' : 'Method:'}{' '}
-                  {paymentMethodLabel || (language === 'bn' ? 'নগদ' : 'Cash')}
-                </p>
+                {isDueStatement ? (
+                  <>
+                    <span className="text-[10px] uppercase tracking-wider text-slate-400 font-bold block">
+                      {language === 'bn' ? 'সর্বমোট বকেয়া পাওনা' : 'Total Outstanding Due'}
+                    </span>
+                    <span className="text-base font-black text-rose-600 tabular-nums block">
+                      {formatCurrency(totalDue, language)}
+                    </span>
+                    <p className="text-[11px] text-slate-600 font-semibold">
+                      {language === 'bn'
+                        ? `মোট ${toBengaliNumber(items.length)} টি বকেয়া আইটেম`
+                        : `${items.length} due record(s)`}
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <div>
+                      <span className="text-[10px] uppercase tracking-wider text-slate-400 font-bold block">
+                        {language === 'bn' ? 'পেমেন্ট অবস্থা ও মাধ্যম' : 'Payment Status & Method'}
+                      </span>
+                      <span
+                        className={`inline-block mt-0.5 px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                          totalDue <= 0
+                            ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                            : totalPaid > 0
+                            ? 'bg-blue-50 text-blue-800 border-blue-300'
+                            : 'bg-amber-50 text-amber-800 border-amber-300'
+                        }`}
+                      >
+                        {statusText}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-600 font-semibold">
+                      {language === 'bn' ? 'মাধ্যম:' : 'Method:'}{' '}
+                      {paymentMethodLabel || (language === 'bn' ? 'নগদ' : 'Cash')}
+                    </p>
+                  </>
+                )}
               </div>
             </div>
 
-            {/* Itemized Products Table (paginates cleanly when items are numerous) */}
+            {/* Itemized Products / Due Ledger Table (paginates cleanly when items are numerous) */}
             <div className="border border-slate-300 rounded-xl overflow-hidden">
               <table className="receipt-items-table w-full text-left text-xs border-collapse">
                 <thead>
@@ -397,58 +515,124 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                     <th className={`${cellPad} w-9 text-center`}>
                       {language === 'bn' ? 'নং' : '#'}
                     </th>
+                    {isDueStatement && (
+                      <th className={cellPad}>
+                        {language === 'bn' ? 'তারিখ' : 'Date'}
+                      </th>
+                    )}
                     <th className={cellPad}>
                       {language === 'bn' ? 'পণ্যের বিবরণ' : 'Item Description'}
                     </th>
-                    <th className={`${cellPad} text-center`}>
-                      {language === 'bn' ? 'পরিমাণ' : 'Qty'}
-                    </th>
-                    <th className={`${cellPad} text-right`}>
-                      {language === 'bn' ? 'দর' : 'Rate'}
-                    </th>
-                    {totalDiscount > 0 && (
-                      <th className={`${cellPad} text-right`}>
-                        {language === 'bn' ? 'ছাড়' : 'Disc.'}
-                      </th>
+                    {isDueStatement ? (
+                      <>
+                        <th className={`${cellPad} text-right`}>
+                          {language === 'bn' ? 'মোট বিল' : 'Bill'}
+                        </th>
+                        <th className={`${cellPad} text-right`}>
+                          {language === 'bn' ? 'জমা' : 'Paid'}
+                        </th>
+                        <th className={`${cellPad} text-right`}>
+                          {language === 'bn' ? 'বাকি' : 'Due'}
+                        </th>
+                      </>
+                    ) : (
+                      <>
+                        <th className={`${cellPad} text-center`}>
+                          {language === 'bn' ? 'পরিমাণ' : 'Qty'}
+                        </th>
+                        <th className={`${cellPad} text-right`}>
+                          {language === 'bn' ? 'দর' : 'Rate'}
+                        </th>
+                        {totalDiscount > 0 && (
+                          <th className={`${cellPad} text-right`}>
+                            {language === 'bn' ? 'ছাড়' : 'Disc.'}
+                          </th>
+                        )}
+                        <th className={`${cellPad} text-right`}>
+                          {language === 'bn' ? 'মোট টাকা' : 'Total'}
+                        </th>
+                      </>
                     )}
-                    <th className={`${cellPad} text-right`}>
-                      {language === 'bn' ? 'মোট টাকা' : 'Total'}
-                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 text-[11px]">
                   {items.map((item, idx) => {
                     const itemDisc = Number(item.discount || 0);
+                    const itemPaid =
+                      item.paidAmount !== undefined
+                        ? Number(item.paidAmount || 0)
+                        : item.payment === 'নগদ'
+                        ? Number(item.total || 0)
+                        : 0;
+                    const itemDue =
+                      item.dueAmount !== undefined
+                        ? Number(item.dueAmount || 0)
+                        : item.payment === 'বাকি'
+                        ? Number(item.total || 0)
+                        : 0;
                     return (
                       <tr
                         key={item.id || idx}
                         className={idx % 2 === 1 ? 'bg-slate-50/70' : 'bg-white'}
                       >
-                        <td className={`${cellPad} text-center font-semibold text-slate-500`}>
+                        <td className={`${cellPad} text-center font-semibold text-slate-500 tabular-nums`}>
                           {language === 'bn' ? toBengaliNumber(idx + 1) : idx + 1}
                         </td>
-                        <td className={cellPad}>
-                          <div className="font-bold text-slate-900">{item.productName}</div>
-                          {item.color && (
-                            <span className="text-[10px] text-slate-500">
-                              {language === 'bn' ? `রং/ধরন: ${item.color}` : `Variant: ${item.color}`}
-                            </span>
-                          )}
-                        </td>
-                        <td className={`${cellPad} text-center font-semibold text-slate-700 whitespace-nowrap`}>
-                          {formatQty(item.qty, item.unit, language)}
-                        </td>
-                        <td className={`${cellPad} text-right text-slate-700 whitespace-nowrap`}>
-                          {formatCurrency(item.price, language)}
-                        </td>
-                        {totalDiscount > 0 && (
-                          <td className={`${cellPad} text-right text-amber-700 font-semibold whitespace-nowrap`}>
-                            {itemDisc > 0 ? `-${formatCurrency(itemDisc, language)}` : '—'}
+                        {isDueStatement && (
+                          <td className={`${cellPad} text-slate-600 whitespace-nowrap tabular-nums`}>
+                            {formatBengaliDate(item.date, language)}
                           </td>
                         )}
-                        <td className={`${cellPad} text-right font-bold text-slate-900 whitespace-nowrap`}>
-                          {formatCurrency(item.total, language)}
+                        <td className={cellPad}>
+                          <div className="font-bold text-slate-900">{item.productName}</div>
+                          <div className="text-[10px] text-slate-500 flex flex-wrap items-center gap-1.5">
+                            {isDueStatement && (
+                              <span className="tabular-nums">
+                                {formatQty(item.qty, item.unit, language)} × {formatCurrency(item.price, language)}
+                              </span>
+                            )}
+                            {item.color && (
+                              <span>
+                                {language === 'bn' ? `রং: ${item.color}` : `Variant: ${item.color}`}
+                              </span>
+                            )}
+                            {isDueStatement && itemDisc > 0 && (
+                              <span className="text-amber-700 font-semibold">
+                                ({language === 'bn' ? 'ছাড়:' : 'Disc:'} -{formatCurrency(itemDisc, language)})
+                              </span>
+                            )}
+                          </div>
                         </td>
+                        {isDueStatement ? (
+                          <>
+                            <td className={`${cellPad} text-right text-slate-700 whitespace-nowrap tabular-nums`}>
+                              {formatCurrency(item.total, language)}
+                            </td>
+                            <td className={`${cellPad} text-right text-emerald-700 font-semibold whitespace-nowrap tabular-nums`}>
+                              {itemPaid > 0 ? formatCurrency(itemPaid, language) : '—'}
+                            </td>
+                            <td className={`${cellPad} text-right font-bold text-rose-600 whitespace-nowrap tabular-nums`}>
+                              {formatCurrency(itemDue, language)}
+                            </td>
+                          </>
+                        ) : (
+                          <>
+                            <td className={`${cellPad} text-center font-semibold text-slate-700 whitespace-nowrap tabular-nums`}>
+                              {formatQty(item.qty, item.unit, language)}
+                            </td>
+                            <td className={`${cellPad} text-right text-slate-700 whitespace-nowrap tabular-nums`}>
+                              {formatCurrency(item.price, language)}
+                            </td>
+                            {totalDiscount > 0 && (
+                              <td className={`${cellPad} text-right text-amber-700 font-semibold whitespace-nowrap tabular-nums`}>
+                                {itemDisc > 0 ? `-${formatCurrency(itemDisc, language)}` : '—'}
+                              </td>
+                            )}
+                            <td className={`${cellPad} text-right font-bold text-slate-900 whitespace-nowrap tabular-nums`}>
+                              {formatCurrency(item.total, language)}
+                            </td>
+                          </>
+                        )}
                       </tr>
                     );
                   })}
@@ -472,7 +656,13 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                 >
                   <div>
                     <span className="text-[10px] font-bold uppercase text-slate-500 block">
-                      {language === 'bn' ? 'কথায় (সর্বমোট বিল):' : 'Amount In Words:'}
+                      {isDueStatement
+                        ? language === 'bn'
+                          ? 'কথায় (মোট বকেয়া পাওনা):'
+                          : 'Due Balance In Words:'
+                        : language === 'bn'
+                        ? 'কথায় (সর্বমোট বিল):'
+                        : 'Amount In Words:'}
                     </span>
                     <p className="font-bold text-slate-800 mt-0.5 leading-snug text-[11px]">
                       {wordsText}
@@ -573,7 +763,11 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
               </div>
 
               <p className="text-center text-[10px] text-slate-400">
-                {language === 'bn'
+                {isDueStatement
+                  ? language === 'bn'
+                    ? 'সম্মানিত গ্রাহক, সুবিধাজনক সময়ে বকেয়া বিল পরিশোধের জন্য অনুরোধ রইলো। ধন্যবাদ!'
+                    : 'Kindly settle the outstanding due statement at your earliest convenience. Thank you!'
+                  : language === 'bn'
                   ? 'আমাদের সাথে কেনাকাটা করার জন্য ধন্যবাদ! এটি একটি অফিসিয়াল মানি রিসিট।'
                   : 'Thank you for your business! This is an official Money Receipt.'}
               </p>
@@ -621,8 +815,12 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
               ফোন: {shopPhone}
             </p>
           )}
-          <div className="mt-1 inline-block px-2 py-0.5 bg-slate-900 text-white text-[9px] font-bold rounded">
-            MONEY RECEIPT #{receiptNo}
+          <div
+            className={`mt-1 inline-block px-2 py-0.5 text-white text-[9px] font-bold rounded ${
+              isDueStatement ? 'bg-rose-700' : 'bg-slate-900'
+            }`}
+          >
+            {isDueStatement ? `DUE STATEMENT #${receiptNo}` : `MONEY RECEIPT #${receiptNo}`}
           </div>
         </div>
 
@@ -634,7 +832,9 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
         >
           <div className="flex justify-between gap-1">
             <span className="text-slate-600">{language === 'bn' ? 'তারিখ:' : 'Date:'}</span>
-            <span className="font-bold text-right">{formatBengaliDate(primary.date, language)}</span>
+            <span className="font-bold text-right">
+              {formatBengaliDate(isDueStatement ? statementDate : primary.date, language)}
+            </span>
           </div>
           <div className="flex justify-between gap-1">
             <span className="text-slate-600">{language === 'bn' ? 'ক্রেতা:' : 'Customer:'}</span>
@@ -656,19 +856,40 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
             } text-slate-700 border-b border-dotted border-slate-300 pb-0.5`}
           >
             <span>{language === 'bn' ? 'পণ্যের বিবরণ' : 'Item'}</span>
-            <span>{language === 'bn' ? 'মোট' : 'Total'}</span>
+            <span>
+              {isDueStatement
+                ? language === 'bn'
+                  ? 'বাকি'
+                  : 'Due'
+                : language === 'bn'
+                ? 'মোট'
+                : 'Total'}
+            </span>
           </div>
           {items.map((item, idx) => {
             const itemDisc = Number(item.discount || 0);
+            const itemPaid =
+              item.paidAmount !== undefined
+                ? Number(item.paidAmount || 0)
+                : item.payment === 'নগদ'
+                ? Number(item.total || 0)
+                : 0;
+            const itemDue =
+              item.dueAmount !== undefined
+                ? Number(item.dueAmount || 0)
+                : item.payment === 'বাকি'
+                ? Number(item.total || 0)
+                : 0;
             return (
               <div key={item.id || idx} className="space-y-0.5">
                 <div className="flex justify-between items-start gap-1 font-bold">
                   <span className="break-words">
-                    {idx + 1}. {item.productName}
+                    {idx + 1}. {isDueStatement ? `[${formatBengaliDate(item.date, language)}] ` : ''}
+                    {item.productName}
                     {item.color ? ` (${item.color})` : ''}
                   </span>
-                  <span className="whitespace-nowrap shrink-0">
-                    {formatCurrency(item.total, language)}
+                  <span className="whitespace-nowrap shrink-0 tabular-nums">
+                    {formatCurrency(isDueStatement ? itemDue : item.total, language)}
                   </span>
                 </div>
                 <div
@@ -676,13 +897,21 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                     is58mm ? 'text-[9px]' : 'text-[10px]'
                   } text-slate-600 flex justify-between gap-1`}
                 >
-                  <span>
+                  <span className="tabular-nums">
                     {formatQty(item.qty, item.unit, language)} × {formatCurrency(item.price, language)}
                   </span>
-                  {itemDisc > 0 && (
-                    <span className="font-semibold">
-                      ছাড়: -{formatCurrency(itemDisc, language)}
-                    </span>
+                  {isDueStatement ? (
+                    itemPaid > 0 && (
+                      <span className="font-semibold text-emerald-800 tabular-nums">
+                        {language === 'bn' ? 'জমা:' : 'Paid:'} {formatCurrency(itemPaid, language)}
+                      </span>
+                    )
+                  ) : (
+                    itemDisc > 0 && (
+                      <span className="font-semibold">
+                        ছাড়: -{formatCurrency(itemDisc, language)}
+                      </span>
+                    )
                   )}
                 </div>
               </div>
@@ -762,11 +991,21 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
               </div>
               <div>
                 <h3 className="font-bold text-sm sm:text-base leading-tight">
-                  {language === 'bn' ? 'মানি রিসিট / ক্যাশ মেমো' : 'Official Money Receipt'}
+                  {isDueStatement
+                    ? language === 'bn'
+                      ? 'বকেয়া বিল স্টেটমেন্ট ও মানি রিসিট'
+                      : 'Customer Due Statement & Receipt'
+                    : language === 'bn'
+                    ? 'মানি রিসিট / ক্যাশ মেমো'
+                    : 'Official Money Receipt'}
                 </h3>
                 <p className="text-[11px] text-slate-300">
                   #{receiptNo} •{' '}
-                  {language === 'bn'
+                  {isDueStatement
+                    ? language === 'bn'
+                      ? `${customerName} • মোট বকেয়া ${formatCurrency(totalDue, language)}`
+                      : `${customerName} • Due ${formatCurrency(totalDue, language)}`
+                    : language === 'bn'
                     ? `${toBengaliNumber(items.length)} টি পণ্য`
                     : `${items.length} item(s)`}
                 </p>
@@ -896,13 +1135,21 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                 <span className="text-xs font-bold text-emerald-900 flex items-center gap-1.5">
                   <Share2 className="w-3.5 h-3.5 text-emerald-600" />
                   <span>
-                    {language === 'bn'
+                    {isDueStatement
+                      ? language === 'bn'
+                        ? 'হোয়াটসঅ্যাপে বকেয়া বিল রিসিট পাঠান'
+                        : 'Send Due Statement via WhatsApp'
+                      : language === 'bn'
                       ? 'হোয়াটসঅ্যাপে মানি রিসিট পাঠান'
                       : 'Send Money Receipt via WhatsApp'}
                   </span>
                 </span>
                 <span className="text-[10px] text-emerald-700 font-semibold">
-                  {formatPaymentType(primary.payment, language)}
+                  {isDueStatement
+                    ? language === 'bn'
+                      ? 'বাকি তাগাদা স্টেটমেন্ট'
+                      : 'Due Follow-up'
+                    : formatPaymentType(primary.payment, language)}
                 </span>
               </div>
 

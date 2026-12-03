@@ -17,7 +17,7 @@ import {
   toBengaliNumber,
   getTodayString,
 } from '../utils/formatters';
-import { Sale, ProductUnit, PaymentType, PAYMENT_METHODS } from '../types';
+import { Sale, CustomerDueSummary, ProductUnit, PaymentType, PAYMENT_METHODS } from '../types';
 import {
   Calendar,
   Filter,
@@ -38,7 +38,7 @@ import {
 
 export const SalesHistoryView: React.FC = () => {
   const { user } = useAuth();
-  const { sales, products, currentShop, canManage, isViewer } = useStore();
+  const { sales, products, customerDues, currentShop, canManage, isViewer } = useStore();
   const { showToast } = useToast();
   const { language, t } = useLanguage();
 
@@ -67,12 +67,30 @@ export const SalesHistoryView: React.FC = () => {
   const [updatingSale, setUpdatingSale] = useState(false);
   const [detailSale, setDetailSale] = useState<Sale | null>(null);
   const [invoiceSales, setInvoiceSales] = useState<Sale[] | null>(null);
+  const [dueStatementCustomer, setDueStatementCustomer] = useState<CustomerDueSummary | null>(null);
   const [selectMode, setSelectMode] = useState(false);
   const [selectedSaleIds, setSelectedSaleIds] = useState<string[]>([]);
 
   const targetId = currentShop?.id || user?.uid || '';
   const todayStr = getTodayString();
   const canEditSale = (sale: Sale) => canManage || (isViewer && sale.date === todayStr);
+
+  const openCustomerDueStatement = (customerName: string) => {
+    const cleanName = customerName.trim().toLowerCase();
+    const matched = customerDues.find(
+      (cd) => cd.customer.trim().toLowerCase() === cleanName
+    );
+    if (matched && matched.sales.length > 0) {
+      setDueStatementCustomer(matched);
+      return;
+    }
+    showToast(
+      language === 'bn'
+        ? `"${customerName}" এর কোনো অবশিষ্ট বকেয়া বাকি পাওয়া যায়নি`
+        : `No outstanding dues found for "${customerName}"`,
+      'info'
+    );
+  };
 
   const openReceiptForSale = (sale: Sale) => {
     if (sale.invoiceGroupId) {
@@ -586,6 +604,40 @@ export const SalesHistoryView: React.FC = () => {
         </div>
       </div>
 
+      {/* Quick Due Statement Bar when viewing Due or Partial Credit Sales */}
+      {(paymentFilter === 'বাকি' || paymentFilter === 'আংশিক') && customerDues.length > 0 && (
+        <div className="bg-indigo-50/90 border border-indigo-200 rounded-2xl p-3 space-y-2">
+          <div className="flex items-center justify-between text-xs">
+            <span className="font-bold text-indigo-950 flex items-center gap-1.5">
+              <Receipt className="w-3.5 h-3.5 text-indigo-600" />
+              <span>
+                {language === 'bn'
+                  ? 'বাকি আদায়ের তাগাদার জন্য কাস্টমারের মোট বাকি রিসিট পাঠান:'
+                  : 'Send Customer Total Due Statement:'}
+              </span>
+            </span>
+            <span className="text-[11px] font-semibold text-indigo-700 tabular-nums">
+              {formatNumber(customerDues.length, language)} {language === 'bn' ? 'জন কাস্টমার' : 'customers'}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
+            {customerDues.map((cd) => (
+              <button
+                key={cd.customer}
+                type="button"
+                onClick={() => setDueStatementCustomer(cd)}
+                className="group px-2.5 py-1.5 bg-white hover:bg-indigo-600 hover:text-white text-indigo-900 border border-indigo-200 rounded-xl text-[11px] font-bold transition flex items-center gap-1.5 shrink-0 whitespace-nowrap shadow-2xs cursor-pointer"
+              >
+                <span>{cd.customer}</span>
+                <span className="text-rose-600 font-black tabular-nums group-hover:text-white">
+                  ({formatCurrency(cd.totalDue, language)})
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Summary Cards */}
       <div className={`grid ${isViewer ? 'grid-cols-1' : 'grid-cols-2'} gap-3`}>
         <div className="bg-white p-3 rounded-2xl border border-slate-100 shadow-sm flex items-center justify-between">
@@ -762,15 +814,30 @@ export const SalesHistoryView: React.FC = () => {
                           <button
                             onClick={() => openReceiptForSale(sale)}
                             title={language === 'bn' ? 'মানি রিসিট ও হোয়াটসঅ্যাপে পাঠান' : 'Money Receipt & Share'}
-                            className="p-1.5 text-emerald-600 hover:bg-emerald-50 rounded-lg transition"
+                            className="p-1.5 text-emerald-600 hover:bg-emerald-50 rounded-lg transition cursor-pointer"
                           >
                             <Receipt className="w-3.5 h-3.5" />
                           </button>
+                          {(sale.dueAmount !== undefined ? Number(sale.dueAmount) > 0 : sale.payment === 'বাকি') &&
+                            sale.customer?.trim() && (
+                              <button
+                                type="button"
+                                onClick={() => openCustomerDueStatement(sale.customer!)}
+                                title={
+                                  language === 'bn'
+                                    ? `"${sale.customer}" এর মোট বাকি বিলের রিসিট পাঠান`
+                                    : `Send total due statement for ${sale.customer}`
+                                }
+                                className="px-1.5 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-lg text-[10px] font-bold transition whitespace-nowrap cursor-pointer"
+                              >
+                                {language === 'bn' ? 'মোট বাকি' : 'Due Bill'}
+                              </button>
+                            )}
                           {canEditSale(sale) ? (
                             <button
                               onClick={() => openEditModal(sale)}
                               title={language === 'bn' ? 'বিক্রি এডিট / সংশোধন করুন' : 'Edit sale record'}
-                              className="p-1.5 text-blue-600 hover:bg-blue-50 rounded-lg transition"
+                              className="p-1.5 text-blue-600 hover:bg-blue-50 rounded-lg transition cursor-pointer"
                             >
                               <Edit2 className="w-3.5 h-3.5" />
                             </button>
@@ -786,7 +853,7 @@ export const SalesHistoryView: React.FC = () => {
                             <button
                               onClick={() => handleDelete(sale)}
                               title={language === 'bn' ? 'বিক্রি মুছুন ও স্টক ফেরত নিন' : 'Delete sale & restore stock'}
-                              className="p-1.5 text-rose-500 hover:bg-rose-50 rounded-lg transition"
+                              className="p-1.5 text-rose-500 hover:bg-rose-50 rounded-lg transition cursor-pointer"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
@@ -811,6 +878,7 @@ export const SalesHistoryView: React.FC = () => {
             setDetailSale(null);
             openReceiptForSale(s);
           }}
+          onOpenCustomerDueStatement={(custName) => openCustomerDueStatement(custName)}
           onEdit={(s) => openEditModal(s)}
           onDelete={(s) => handleDelete(s)}
           canManage={canManage}
@@ -827,6 +895,21 @@ export const SalesHistoryView: React.FC = () => {
           shopAddress={currentShop?.address}
           logoUrl={currentShop?.logoUrl}
           onClose={() => setInvoiceSales(null)}
+        />
+      )}
+
+      {/* Customer Combined Due Statement Modal */}
+      {dueStatementCustomer && dueStatementCustomer.sales.length > 0 && (
+        <InvoiceModal
+          mode="due_statement"
+          sales={dueStatementCustomer.sales}
+          customerNameOverride={dueStatementCustomer.customer}
+          customerPhoneOverride={dueStatementCustomer.phone}
+          shopName={currentShop?.name}
+          shopPhone={currentShop?.phone}
+          shopAddress={currentShop?.address}
+          logoUrl={currentShop?.logoUrl}
+          onClose={() => setDueStatementCustomer(null)}
         />
       )}
 

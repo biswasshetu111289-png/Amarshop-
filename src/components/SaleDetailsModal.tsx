@@ -29,6 +29,7 @@ interface SaleDetailsModalProps {
   sale: Sale;
   onClose: () => void;
   onOpenInvoice: (sale: Sale) => void;
+  onOpenCustomerDueStatement?: (customerName: string) => void;
   onEdit?: (sale: Sale) => void;
   onDelete?: (sale: Sale) => void;
   canManage: boolean;
@@ -39,6 +40,7 @@ export const SaleDetailsModal: React.FC<SaleDetailsModalProps> = ({
   sale,
   onClose,
   onOpenInvoice,
+  onOpenCustomerDueStatement,
   onEdit,
   onDelete,
   canManage,
@@ -184,19 +186,39 @@ export const SaleDetailsModal: React.FC<SaleDetailsModalProps> = ({
 
           {/* If Outstanding Due Exists */}
           {dueAmt > 0 && (
-            <div className="bg-rose-50 border border-rose-200 p-3.5 rounded-2xl flex items-center justify-between">
-              <div>
-                <span className="text-xs font-bold text-rose-900 block flex items-center gap-1">
-                  <AlertCircle className="w-3.5 h-3.5 text-rose-600" />
-                  <span>অবশিষ্ট বকেয়া বাকি</span>
-                </span>
-                <span className="text-[11px] text-rose-700 mt-0.5 block">
-                  কাস্টমারের কাছে এখনো পাওনা আছে
+            <div className="bg-rose-50 border border-rose-200 p-3.5 rounded-2xl space-y-2.5">
+              <div className="flex items-center justify-between">
+                <div>
+                  <span className="text-xs font-bold text-rose-900 block flex items-center gap-1">
+                    <AlertCircle className="w-3.5 h-3.5 text-rose-600" />
+                    <span>অবশিষ্ট বকেয়া বাকি</span>
+                  </span>
+                  <span className="text-[11px] text-rose-700 mt-0.5 block">
+                    কাস্টমারের কাছে এখনো পাওনা আছে
+                  </span>
+                </div>
+                <span className="text-base font-black text-rose-600 tabular-nums">
+                  {formatCurrency(dueAmt, language)}
                 </span>
               </div>
-              <span className="text-base font-black text-rose-600">
-                {formatCurrency(dueAmt, language)}
-              </span>
+
+              {onOpenCustomerDueStatement && sale.customer?.trim() && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenCustomerDueStatement(sale.customer!.trim());
+                  }}
+                  className="w-full py-2 px-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shadow-2xs transition cursor-pointer"
+                >
+                  <Receipt className="w-3.5 h-3.5" />
+                  <span>
+                    {language === 'bn'
+                      ? `"${sale.customer}" এর মোট বাকি বিলের রিসিট পাঠান`
+                      : `Send Total Due Statement for "${sale.customer}"`}
+                  </span>
+                </button>
+              )}
             </div>
           )}
 

@@ -7,7 +7,7 @@ import { useToast } from '../context/ToastContext';
 import { deleteSale, editSale } from '../services/storeService';
 import { SaleDetailsModal } from './SaleDetailsModal';
 import { InvoiceModal } from './InvoiceModal';
-import { Sale, ProductUnit, PaymentType, PAYMENT_METHODS } from '../types';
+import { Sale, CustomerDueSummary, ProductUnit, PaymentType, PAYMENT_METHODS } from '../types';
 import {
   formatCurrency,
   formatQty,
@@ -79,6 +79,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
     totalCapitalDue,
     partners,
     supplierDues,
+    customerDues,
     lowStockProducts,
     sales,
   } = useStore();
@@ -90,6 +91,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
   // Sale Modals State
   const [detailSale, setDetailSale] = useState<Sale | null>(null);
   const [invoiceSales, setInvoiceSales] = useState<Sale[] | null>(null);
+  const [dueStatementCustomer, setDueStatementCustomer] = useState<CustomerDueSummary | null>(null);
   const [editingSale, setEditingSale] = useState<Sale | null>(null);
 
   // Edit Sale Form State
@@ -165,6 +167,23 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
   );
 
   const canEditSale = (sale: Sale) => canManage || (isViewer && sale.date === todayStr);
+
+  const openCustomerDueStatement = (customerName: string) => {
+    const cleanName = customerName.trim().toLowerCase();
+    const matched = customerDues.find(
+      (cd) => cd.customer.trim().toLowerCase() === cleanName
+    );
+    if (matched && matched.sales.length > 0) {
+      setDueStatementCustomer(matched);
+      return;
+    }
+    showToast(
+      language === 'bn'
+        ? `"${customerName}" এর কোনো অবশিষ্ট বকেয়া বাকি পাওয়া যায়নি`
+        : `No outstanding dues found for "${customerName}"`,
+      'info'
+    );
+  };
 
   const openEditModal = (sale: Sale) => {
     if (!canEditSale(sale)) {
@@ -1323,6 +1342,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
               setInvoiceSales([s]);
             }
           }}
+          onOpenCustomerDueStatement={(custName) => openCustomerDueStatement(custName)}
           onEdit={(s) => openEditModal(s)}
           onDelete={(s) => handleDeleteSale(s)}
           canManage={canManage}
@@ -1339,6 +1359,21 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
           shopAddress={currentShop?.address}
           logoUrl={currentShop?.logoUrl}
           onClose={() => setInvoiceSales(null)}
+        />
+      )}
+
+      {/* Customer Combined Due Statement Modal */}
+      {dueStatementCustomer && dueStatementCustomer.sales.length > 0 && (
+        <InvoiceModal
+          mode="due_statement"
+          sales={dueStatementCustomer.sales}
+          customerNameOverride={dueStatementCustomer.customer}
+          customerPhoneOverride={dueStatementCustomer.phone}
+          shopName={currentShop?.name}
+          shopPhone={currentShop?.phone}
+          shopAddress={currentShop?.address}
+          logoUrl={currentShop?.logoUrl}
+          onClose={() => setDueStatementCustomer(null)}
         />
       )}
 
