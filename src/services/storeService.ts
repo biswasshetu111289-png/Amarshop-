@@ -15,6 +15,7 @@ import {
 import { db } from '../firebase';
 import {
   Product,
+  ProductColorVariant,
   Sale,
   Shop,
   ShopRole,
@@ -27,6 +28,11 @@ import {
   SupplierPayment,
   FixedAsset,
 } from '../types';
+import {
+  applyColorVariantDelta,
+  mergeColorVariants,
+  parseColorVariantsInput,
+} from '../utils/colorVariants';
 
 // Collection references
 export const getShopsCollection = () => collection(db, 'shops');
@@ -766,12 +772,30 @@ export async function createSale(
     createdAt: serverTimestamp(),
   });
 
-  // 2. Decrement stock if productId exists
+  // 2. Decrement stock (and matching colorVariant qty if tracked)
   if (saleData.productId) {
     const prodRef = doc(getProductsCollection(targetId), saleData.productId);
-    batch.update(prodRef, {
+    const updatePayload: Record<string, any> = {
       qty: increment(-Number(saleData.qty)),
-    });
+    };
+    if (saleData.color && saleData.color.trim()) {
+      try {
+        const prodSnap = await getDoc(prodRef);
+        if (prodSnap.exists()) {
+          const nextVariants = applyColorVariantDelta(
+            prodSnap.data().colorVariants,
+            saleData.color,
+            -Number(saleData.qty)
+          );
+          if (nextVariants) {
+            updatePayload.colorVariants = nextVariants;
+          }
+        }
+      } catch (e) {
+        console.warn('Could not sync color variant on createSale:', e);
+      }
+    }
+    batch.update(prodRef, updatePayload);
   }
 
   await batch.commit();
@@ -814,6 +838,11 @@ export async function createMultiProductSale(
   const salesRef = getSalesCollection(targetId);
   const createdSales: Sale[] = [];
 
+  const productAdjustments = new Map<
+    string,
+    { totalDelta: number; colorDeltas: Array<{ color: string; delta: number }> }
+  >();
+
   for (const saleData of items) {
     const newSaleDoc = doc(salesRef);
     const computedSubtotal = Number(
@@ -849,16 +878,51 @@ export async function createMultiProductSale(
     });
 
     if (saleData.productId) {
-      const prodRef = doc(getProductsCollection(targetId), saleData.productId);
-      batch.update(prodRef, {
-        qty: increment(-Number(saleData.qty)),
-      });
+      const entry = productAdjustments.get(saleData.productId) || {
+        totalDelta: 0,
+        colorDeltas: [],
+      };
+      entry.totalDelta -= Number(saleData.qty);
+      if (saleData.color && saleData.color.trim()) {
+        entry.colorDeltas.push({ color: saleData.color.trim(), delta: -Number(saleData.qty) });
+      }
+      productAdjustments.set(saleData.productId, entry);
     }
 
     createdSales.push({
       id: newSaleDoc.id,
       ...payload,
     });
+  }
+
+  // Apply one atomic batch update per unique product so multiple colors of the same product never overwrite each other
+  for (const [productId, adj] of productAdjustments.entries()) {
+    const prodRef = doc(getProductsCollection(targetId), productId);
+    const updatePayload: Record<string, any> = {
+      qty: increment(adj.totalDelta),
+    };
+    if (adj.colorDeltas.length > 0) {
+      try {
+        const prodSnap = await getDoc(prodRef);
+        if (prodSnap.exists()) {
+          let currentVariants: ProductColorVariant[] | undefined = prodSnap.data().colorVariants;
+          let changed = false;
+          for (const cd of adj.colorDeltas) {
+            const next = applyColorVariantDelta(currentVariants, cd.color, cd.delta);
+            if (next) {
+              currentVariants = next;
+              changed = true;
+            }
+          }
+          if (changed && currentVariants) {
+            updatePayload.colorVariants = currentVariants;
+          }
+        }
+      } catch (e) {
+        console.warn('Could not sync color variants on createMultiProductSale:', e);
+      }
+    }
+    batch.update(prodRef, updatePayload);
   }
 
   await batch.commit();
@@ -927,32 +991,95 @@ export async function editSale(
     notes: updatedData.notes || '',
   });
 
-  // 2. Reconcile stock
+  // 2. Reconcile stock (and matching color variants if tracked)
   const originalQty = Number(originalSale.qty);
   const newQty = Number(updatedData.qty);
+  const oldColor = (originalSale.color || '').trim();
+  const newColor = (updatedData.color || '').trim();
 
   if (originalSale.productId && updatedData.productId && originalSale.productId === updatedData.productId) {
-    // Same product: adjust difference
-    const diff = originalQty - newQty; // If sold less, restore difference to stock; if sold more, reduce stock
-    if (diff !== 0) {
+    // Same product: adjust difference and/or color swap
+    const diff = originalQty - newQty;
+    const colorChanged = oldColor.toLowerCase() !== newColor.toLowerCase();
+    if (diff !== 0 || colorChanged) {
       const prodRef = doc(getProductsCollection(targetId), originalSale.productId);
-      batch.update(prodRef, {
-        qty: increment(diff),
-      });
+      const updatePayload: Record<string, any> = {};
+      if (diff !== 0) {
+        updatePayload.qty = increment(diff);
+      }
+      if (oldColor || newColor) {
+        try {
+          const prodSnap = await getDoc(prodRef);
+          if (prodSnap.exists()) {
+            let variants: ProductColorVariant[] | undefined = prodSnap.data().colorVariants;
+            let changed = false;
+            if (colorChanged) {
+              if (oldColor) {
+                const restored = applyColorVariantDelta(variants, oldColor, originalQty);
+                if (restored) {
+                  variants = restored;
+                  changed = true;
+                }
+              }
+              if (newColor) {
+                const deducted = applyColorVariantDelta(variants, newColor, -newQty);
+                if (deducted) {
+                  variants = deducted;
+                  changed = true;
+                }
+              }
+            } else if (diff !== 0 && newColor) {
+              const adjusted = applyColorVariantDelta(variants, newColor, diff);
+              if (adjusted) {
+                variants = adjusted;
+                changed = true;
+              }
+            }
+            if (changed && variants) {
+              updatePayload.colorVariants = variants;
+            }
+          }
+        } catch (e) {
+          console.warn('Could not sync color variant on editSale:', e);
+        }
+      }
+      if (Object.keys(updatePayload).length > 0) {
+        batch.update(prodRef, updatePayload);
+      }
     }
   } else {
     // Product changed: restore original, deduct new
     if (originalSale.productId) {
       const oldProdRef = doc(getProductsCollection(targetId), originalSale.productId);
-      batch.update(oldProdRef, {
-        qty: increment(originalQty),
-      });
+      const oldPayload: Record<string, any> = { qty: increment(originalQty) };
+      if (oldColor) {
+        try {
+          const snap = await getDoc(oldProdRef);
+          if (snap.exists()) {
+            const restored = applyColorVariantDelta(snap.data().colorVariants, oldColor, originalQty);
+            if (restored) oldPayload.colorVariants = restored;
+          }
+        } catch (e) {
+          console.warn('Could not restore old color variant:', e);
+        }
+      }
+      batch.update(oldProdRef, oldPayload);
     }
     if (updatedData.productId) {
       const newProdRef = doc(getProductsCollection(targetId), updatedData.productId);
-      batch.update(newProdRef, {
-        qty: increment(-newQty),
-      });
+      const newPayload: Record<string, any> = { qty: increment(-newQty) };
+      if (newColor) {
+        try {
+          const snap = await getDoc(newProdRef);
+          if (snap.exists()) {
+            const deducted = applyColorVariantDelta(snap.data().colorVariants, newColor, -newQty);
+            if (deducted) newPayload.colorVariants = deducted;
+          }
+        } catch (e) {
+          console.warn('Could not deduct new color variant:', e);
+        }
+      }
+      batch.update(newProdRef, newPayload);
     }
   }
 
@@ -960,13 +1087,14 @@ export async function editSale(
 }
 
 /**
- * Delete a sale and restore the product quantity
+ * Delete a sale and restore the product quantity (and matching color variant if provided)
  */
 export async function deleteSale(
   targetId: string,
   saleId: string,
   productId: string,
-  qty: number
+  qty: number,
+  color?: string
 ): Promise<void> {
   const batch = writeBatch(db);
 
@@ -975,9 +1103,23 @@ export async function deleteSale(
 
   if (productId) {
     const prodRef = doc(getProductsCollection(targetId), productId);
-    batch.update(prodRef, {
+    const updatePayload: Record<string, any> = {
       qty: increment(Number(qty)),
-    });
+    };
+    if (color && color.trim()) {
+      try {
+        const snap = await getDoc(prodRef);
+        if (snap.exists()) {
+          const restored = applyColorVariantDelta(snap.data().colorVariants, color, Number(qty));
+          if (restored) {
+            updatePayload.colorVariants = restored;
+          }
+        }
+      } catch (e) {
+        console.warn('Could not restore color variant on deleteSale:', e);
+      }
+    }
+    batch.update(prodRef, updatePayload);
   }
 
   await batch.commit();
@@ -1090,6 +1232,8 @@ export async function batchImportProducts(
     category?: string;
     packagingPrice?: number;
     color?: string;
+    colors?: string[];
+    colorVariants?: ProductColorVariant[];
     barcode?: string;
   }>,
   existingProducts: Product[]
@@ -1111,24 +1255,52 @@ export async function batchImportProducts(
     for (const item of chunk) {
       const normalizedName = item.name.trim().toLowerCase();
       const existing = existingMap.get(normalizedName);
-      const parsedColors = item.color
-        ? item.color
-            .split(',')
-            .map((c) => c.trim())
-            .filter(Boolean)
-        : [];
+
+      // Determine normalized colorVariants & colors (supports both pre-parsed variants and raw strings like "কালো:2, লাল:3")
+      let finalVariants: ProductColorVariant[] = [];
+      let finalColors: string[] = [];
+
+      if (Array.isArray(item.colorVariants) && item.colorVariants.length > 0) {
+        finalVariants = mergeColorVariants([item.colorVariants]);
+        finalColors = finalVariants.map((v) => v.color);
+      } else if (item.color) {
+        const parsed = parseColorVariantsInput(item.color);
+        if (parsed.hasExplicitQty) {
+          finalVariants = parsed.variants;
+          finalColors = parsed.colors;
+        } else {
+          finalColors = parsed.colors;
+        }
+      } else if (Array.isArray(item.colors) && item.colors.length > 0) {
+        finalColors = item.colors.map((c) => c.trim()).filter(Boolean);
+      }
+
+      const finalQty =
+        finalVariants.length > 0 && !(Number(item.qty) > 0)
+          ? Math.round(finalVariants.reduce((s, v) => s + (Number(v.qty) || 0), 0) * 100) / 100
+          : Number(item.qty);
 
       if (existing) {
         const docRef = doc(productsRef, existing.id);
+        const keepVariants =
+          finalVariants.length > 0
+            ? finalVariants
+            : Array.isArray(existing.colorVariants)
+            ? existing.colorVariants
+            : [];
+        const keepColors =
+          finalColors.length > 0 ? finalColors : existing.colors || [];
+
         batch.update(docRef, {
-          qty: Number(item.qty),
+          qty: finalQty,
           unit: item.unit || existing.unit,
           buyPrice: Number(item.buyPrice),
           sellPrice: Number(item.sellPrice),
           category: item.category || existing.category || '',
           packagingPrice: Number(item.packagingPrice || existing.packagingPrice || 0),
-          color: item.color || existing.color || '',
-          colors: parsedColors.length > 0 ? parsedColors : existing.colors || [],
+          color: keepColors.length > 0 ? keepColors.join(', ') : item.color || existing.color || '',
+          colors: keepColors,
+          colorVariants: keepVariants,
           barcode: item.barcode?.trim() || existing.barcode || '',
         });
         updated++;
@@ -1136,14 +1308,15 @@ export async function batchImportProducts(
         const docRef = doc(productsRef);
         batch.set(docRef, {
           name: item.name.trim(),
-          qty: Number(item.qty),
+          qty: finalQty,
           unit: item.unit || 'পিস',
           buyPrice: Number(item.buyPrice),
           sellPrice: Number(item.sellPrice),
           category: item.category || '',
           packagingPrice: Number(item.packagingPrice || 0),
-          color: item.color || '',
-          colors: parsedColors,
+          color: finalColors.length > 0 ? finalColors.join(', ') : item.color || '',
+          colors: finalColors,
+          colorVariants: finalVariants,
           barcode: item.barcode?.trim() || '',
           createdAt: serverTimestamp(),
         });

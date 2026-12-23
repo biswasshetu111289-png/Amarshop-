@@ -15,8 +15,14 @@ import {
   resolveProductSubCategory,
   COMMON_CATEGORIES,
 } from '../services/aiCategoryService';
-import { Product, PRODUCT_UNITS, ProductUnit } from '../types';
-import { parseProductCSV, ParsedProductRow, downloadProductCSVTemplate } from '../utils/csv';
+import { Product, ProductColorVariant, PRODUCT_UNITS, ProductUnit } from '../types';
+import {
+  parseProductCSV,
+  ParsedProductRow,
+  downloadProductCSVTemplate,
+  downloadProductExcelTemplate,
+} from '../utils/csv';
+import { getProductColorVariants } from '../utils/colorVariants';
 import {
   formatCurrency,
   formatQty,
@@ -104,6 +110,7 @@ export const StockView: React.FC<StockViewProps> = ({ initialFilter = 'available
   // Quick Restock State (শূন্য স্টক রিস্টক)
   const [restockingProduct, setRestockingProduct] = useState<Product | null>(null);
   const [restockQty, setRestockQty] = useState('');
+  const [restockColorAdds, setRestockColorAdds] = useState<Record<string, string>>({});
   const [restockBuyPrice, setRestockBuyPrice] = useState('');
   const [restockSellPrice, setRestockSellPrice] = useState('');
   const [submittingRestock, setSubmittingRestock] = useState(false);
@@ -119,6 +126,7 @@ export const StockView: React.FC<StockViewProps> = ({ initialFilter = 'available
   const [formPackagingPrice, setFormPackagingPrice] = useState('');
   const [formColor, setFormColor] = useState('');
   const [formColors, setFormColors] = useState<string[]>([]);
+  const [formColorQtys, setFormColorQtys] = useState<Record<string, string>>({});
   const [customColorInput, setCustomColorInput] = useState('');
   const [formImageUrl, setFormImageUrl] = useState('');
   const [uploadingImage, setUploadingImage] = useState(false);
@@ -412,6 +420,7 @@ export const StockView: React.FC<StockViewProps> = ({ initialFilter = 'available
     setFormPackagingPrice('');
     setFormColor('');
     setFormColors([]);
+    setFormColorQtys({});
     setCustomColorInput('');
     setFormImageUrl('');
     setFormBarcode('');
@@ -435,18 +444,69 @@ export const StockView: React.FC<StockViewProps> = ({ initialFilter = 'available
     setFormCategory(product.category || '');
     setFormPackagingPrice(product.packagingPrice ? String(product.packagingPrice) : '');
     setFormColor(product.color || '');
-    const initialColors = product.colors && product.colors.length > 0
-      ? product.colors
-      : product.color
-      ? product.color.split(',').map((c) => c.trim()).filter(Boolean)
-      : [];
+    const existingVariants = getProductColorVariants(product);
+    const variantQtyMap: Record<string, string> = {};
+    existingVariants.forEach((v) => {
+      variantQtyMap[v.color] = String(Number(v.qty) || 0);
+    });
+    const initialColors =
+      existingVariants.length > 0
+        ? existingVariants.map((v) => v.color)
+        : product.colors && product.colors.length > 0
+        ? product.colors
+        : product.color
+        ? product.color
+            .split(',')
+            .map((c) => c.trim())
+            .filter(Boolean)
+        : [];
     setFormColors(initialColors);
+    setFormColorQtys(variantQtyMap);
     setCustomColorInput('');
     setFormImageUrl(product.imageUrl || '');
     setFormBarcode(product.barcode || '');
     setAiSuggestedCat(null);
     setIsCategoryManuallyEdited(Boolean(product.category && product.category.trim()));
     setShowAddModal(true);
+  };
+
+  // Helper: sum entered per-color quantities
+  const colorVariantsTotal = useMemo(() => {
+    let hasAny = false;
+    let total = 0;
+    for (const c of formColors) {
+      const raw = formColorQtys[c];
+      if (raw !== undefined && raw.trim() !== '') {
+        const n = parseFloat(raw);
+        if (!isNaN(n) && n >= 0) {
+          hasAny = true;
+          total += n;
+        }
+      }
+    }
+    return { hasAny, total: Math.round(total * 100) / 100 };
+  }, [formColors, formColorQtys]);
+
+  const handleUpdateColorVariantQty = (colorName: string, rawVal: string) => {
+    const nextMap = { ...formColorQtys, [colorName]: rawVal };
+    setFormColorQtys(nextMap);
+
+    // Auto-sync total stock quantity whenever user enters per-color quantities
+    let hasAny = false;
+    let sum = 0;
+    for (const c of formColors) {
+      const v = nextMap[c];
+      if (v !== undefined && v.trim() !== '') {
+        const n = parseFloat(v);
+        if (!isNaN(n) && n >= 0) {
+          hasAny = true;
+          sum += n;
+        }
+      }
+    }
+    if (hasAny) {
+      setFormQty(String(Math.round(sum * 100) / 100));
+    }
   };
 
   const handleProductImageChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -501,19 +561,43 @@ export const StockView: React.FC<StockViewProps> = ({ initialFilter = 'available
       return;
     }
 
-    // Build colors list
-    const finalColors = formColors.length > 0
-      ? formColors
-      : formColor.trim()
-      ? formColor.split(',').map((c) => c.trim()).filter(Boolean)
+    // Build colors list & per-color variants
+    const finalColors =
+      formColors.length > 0
+        ? formColors
+        : formColor.trim()
+        ? formColor
+            .split(',')
+            .map((c) => c.trim())
+            .filter(Boolean)
+        : [];
+
+    const hasAnyVariantQty = finalColors.some((c) => {
+      const raw = formColorQtys[c];
+      return raw !== undefined && raw.trim() !== '' && !isNaN(parseFloat(raw));
+    });
+
+    const finalColorVariants: ProductColorVariant[] = hasAnyVariantQty
+      ? finalColors.map((c) => {
+          const parsed = parseFloat(formColorQtys[c] ?? '0');
+          return {
+            color: c,
+            qty: !isNaN(parsed) && parsed >= 0 ? Math.round(parsed * 100) / 100 : 0,
+          };
+        })
       : [];
+
+    const computedQty =
+      finalColorVariants.length > 0
+        ? Math.round(finalColorVariants.reduce((sum, v) => sum + (Number(v.qty) || 0), 0) * 100) / 100
+        : qty;
 
     setSubmitting(true);
     try {
       await saveProduct(targetId, {
         id: editingProduct ? editingProduct.id : undefined,
         name: formName.trim(),
-        qty,
+        qty: computedQty,
         unit: formUnit,
         buyPrice,
         sellPrice,
@@ -521,6 +605,7 @@ export const StockView: React.FC<StockViewProps> = ({ initialFilter = 'available
         packagingPrice: isNaN(packagingPrice) ? 0 : packagingPrice,
         color: finalColors.join(', '),
         colors: finalColors,
+        colorVariants: finalColorVariants,
         imageUrl: formImageUrl,
         barcode: normalizeBarcode(formBarcode),
       });
@@ -591,6 +676,8 @@ export const StockView: React.FC<StockViewProps> = ({ initialFilter = 'available
           sellPrice: r.sellPrice,
           category: r.category,
           color: r.color || '',
+          colors: r.colors || [],
+          colorVariants: r.colorVariants || [],
           packagingPrice: r.packagingPrice || 0,
           barcode: r.barcode || '',
         })),
@@ -640,6 +727,12 @@ export const StockView: React.FC<StockViewProps> = ({ initialFilter = 'available
     }
     setRestockingProduct(p);
     setRestockQty('');
+    const variants = getProductColorVariants(p);
+    const initialAdds: Record<string, string> = {};
+    variants.forEach((v) => {
+      initialAdds[v.color] = '';
+    });
+    setRestockColorAdds(initialAdds);
     setRestockBuyPrice(p.buyPrice !== undefined ? String(p.buyPrice) : '');
     setRestockSellPrice(p.sellPrice !== undefined ? String(p.sellPrice) : '');
   };
@@ -648,7 +741,30 @@ export const StockView: React.FC<StockViewProps> = ({ initialFilter = 'available
     e.preventDefault();
     if (!restockingProduct || !targetId) return;
 
-    const added = parseFloat(restockQty);
+    const existingVariants = getProductColorVariants(restockingProduct);
+    let added = parseFloat(restockQty);
+    let updatedVariants: ProductColorVariant[] = existingVariants;
+
+    if (existingVariants.length > 0) {
+      let variantAddedSum = 0;
+      let anyVariantEntered = false;
+      updatedVariants = existingVariants.map((v) => {
+        const rawAdd = parseFloat(restockColorAdds[v.color] || '');
+        if (!isNaN(rawAdd) && rawAdd > 0) {
+          anyVariantEntered = true;
+          variantAddedSum += rawAdd;
+          return {
+            color: v.color,
+            qty: Math.round(((Number(v.qty) || 0) + rawAdd) * 100) / 100,
+          };
+        }
+        return { color: v.color, qty: Number(v.qty) || 0 };
+      });
+      if (anyVariantEntered) {
+        added = Math.round(variantAddedSum * 100) / 100;
+      }
+    }
+
     if (isNaN(added) || added <= 0) {
       showToast('সঠিক রিস্টক সংখ্যা দিন (কমপক্ষে ১)', 'warning');
       return;
@@ -659,10 +775,11 @@ export const StockView: React.FC<StockViewProps> = ({ initialFilter = 'available
 
     try {
       setSubmittingRestock(true);
-      const newQty = (Number(restockingProduct.qty) || 0) + added;
+      const newQty = Math.round(((Number(restockingProduct.qty) || 0) + added) * 100) / 100;
       const updatedProduct: Product = {
         ...restockingProduct,
         qty: newQty,
+        colorVariants: updatedVariants,
         buyPrice: !isNaN(buy) && buy >= 0 ? buy : restockingProduct.buyPrice,
         sellPrice: !isNaN(sell) && sell >= 0 ? sell : restockingProduct.sellPrice,
       };
@@ -1175,22 +1292,55 @@ export const StockView: React.FC<StockViewProps> = ({ initialFilter = 'available
                                   {p.barcode}
                                 </span>
                               )}
-                              {(p.colors && p.colors.length > 0) ? (
-                                p.colors.map((c) => (
-                                  <span
-                                    key={c}
-                                    className="text-[10px] bg-purple-50 text-purple-700 border border-purple-200/60 px-1.5 py-0.2 rounded font-medium flex items-center gap-1"
-                                  >
-                                    <Palette className="w-2.5 h-2.5 text-purple-600" />
-                                    {c}
-                                  </span>
-                                ))
-                              ) : p.color ? (
-                                <span className="text-[10px] bg-purple-50 text-purple-700 border border-purple-200/60 px-1.5 py-0.2 rounded font-medium flex items-center gap-1">
-                                  <Palette className="w-2.5 h-2.5 text-purple-600" />
-                                  {p.color}
-                                </span>
-                              ) : null}
+                              {(() => {
+                                const variants = getProductColorVariants(p);
+                                if (variants.length > 0) {
+                                  return variants.map((v) => {
+                                    const vQty = Number(v.qty) || 0;
+                                    const matchedCol = COMMON_COLORS.find((col) => col.name === v.color);
+                                    return (
+                                      <span
+                                        key={v.color}
+                                        className={`text-[10px] px-1.5 py-0.2 rounded font-semibold flex items-center gap-1 border ${
+                                          vQty <= 0
+                                            ? 'bg-rose-50 text-rose-600 border-rose-200/70 line-through'
+                                            : 'bg-purple-50 text-purple-800 border-purple-200/70'
+                                        }`}
+                                      >
+                                        {matchedCol ? (
+                                          <span className={`w-2 h-2 rounded-full shrink-0 ${matchedCol.bg}`} />
+                                        ) : (
+                                          <Palette className="w-2.5 h-2.5 text-purple-600 shrink-0" />
+                                        )}
+                                        <span>{v.color}</span>
+                                        <span className="font-bold tabular-nums opacity-85">
+                                          ({formatNumber(vQty, language)})
+                                        </span>
+                                      </span>
+                                    );
+                                  });
+                                }
+                                if (p.colors && p.colors.length > 0) {
+                                  return p.colors.map((c) => (
+                                    <span
+                                      key={c}
+                                      className="text-[10px] bg-purple-50 text-purple-700 border border-purple-200/60 px-1.5 py-0.2 rounded font-medium flex items-center gap-1"
+                                    >
+                                      <Palette className="w-2.5 h-2.5 text-purple-600" />
+                                      {c}
+                                    </span>
+                                  ));
+                                }
+                                if (p.color) {
+                                  return (
+                                    <span className="text-[10px] bg-purple-50 text-purple-700 border border-purple-200/60 px-1.5 py-0.2 rounded font-medium flex items-center gap-1">
+                                      <Palette className="w-2.5 h-2.5 text-purple-600" />
+                                      {p.color}
+                                    </span>
+                                  );
+                                }
+                                return null;
+                              })()}
                               {!isViewer && Boolean(p.packagingPrice && p.packagingPrice > 0) && (
                                 <span className="text-[10px] bg-amber-50 text-amber-700 border border-amber-200/60 px-1.5 py-0.2 rounded font-medium flex items-center gap-1">
                                   <Package className="w-2.5 h-2.5 text-amber-600" />
@@ -1345,7 +1495,7 @@ export const StockView: React.FC<StockViewProps> = ({ initialFilter = 'available
               >
                 <Package className="w-3.5 h-3.5" />
                 <span>{language === 'bn' ? 'প্যাকেজিং ও কালার অপশন' : 'Packaging & Color'}</span>
-                {(formPackagingPrice || formColor) && (
+                {(formPackagingPrice || formColors.length > 0 || formColor) && (
                   <span className="w-2 h-2 rounded-full bg-purple-600" />
                 )}
               </button>
@@ -1430,9 +1580,14 @@ export const StockView: React.FC<StockViewProps> = ({ initialFilter = 'available
                         required
                         min="0"
                         value={formQty}
+                        readOnly={colorVariantsTotal.hasAny}
                         onChange={(e) => setFormQty(e.target.value)}
                         placeholder="10"
-                        className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white"
+                        className={`w-full px-3 py-2 border rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 tabular-nums ${
+                          colorVariantsTotal.hasAny
+                            ? 'bg-purple-50/70 border-purple-300 font-bold text-purple-900 cursor-not-allowed'
+                            : 'bg-slate-50 border-slate-300 focus:bg-white'
+                        }`}
                       />
                     </div>
 
@@ -1453,6 +1608,37 @@ export const StockView: React.FC<StockViewProps> = ({ initialFilter = 'available
                         ))}
                       </select>
                     </div>
+                  </div>
+                  <div className="flex items-center justify-between -mt-1.5 text-[10px]">
+                    {colorVariantsTotal.hasAny ? (
+                      <span className="text-purple-700 font-semibold flex items-center gap-1">
+                        <Palette className="w-3 h-3 shrink-0" />
+                        <span>
+                          {language === 'bn'
+                            ? `${formColors.length}টি কালার অনুযায়ী অটো যোগ হয়েছে (মোট: ${formatNumber(colorVariantsTotal.total, language)} ${formUnit})`
+                            : `Auto-summed from ${formColors.length} colors (${colorVariantsTotal.total} ${formUnit})`}
+                        </span>
+                      </span>
+                    ) : (
+                      <span className="text-slate-500">
+                        {language === 'bn'
+                          ? 'একাধিক কালারের আলাদা সংখ্যা দিতে চান?'
+                          : 'Have different quantities per color?'}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('packaging_color')}
+                      className="text-purple-700 hover:text-purple-900 font-bold underline cursor-pointer shrink-0 ml-2"
+                    >
+                      {colorVariantsTotal.hasAny
+                        ? language === 'bn'
+                          ? 'কালার এডিট করুন'
+                          : 'Edit Colors'
+                        : language === 'bn'
+                        ? 'কালার ও সংখ্যা দিন →'
+                        : 'Set Color Qty →'}
+                    </button>
                   </div>
 
                   <div className="grid grid-cols-2 gap-3">
@@ -1798,59 +1984,126 @@ export const StockView: React.FC<StockViewProps> = ({ initialFilter = 'available
                           onClick={() => {
                             setFormColors([]);
                             setFormColor('');
+                            setFormColorQtys({});
                           }}
-                          className="text-[10px] font-bold text-rose-600 hover:underline"
+                          className="text-[10px] font-bold text-rose-600 hover:underline cursor-pointer"
                         >
                           {language === 'bn' ? 'সব মুছুন' : 'Clear All'}
                         </button>
                       )}
                     </div>
 
-                    {/* Selected Color Chips */}
+                    {/* Selected Color Rows with Per-Color Stock Quantity Input */}
                     {formColors.length > 0 && (
-                      <div className="p-2 bg-white rounded-xl border border-purple-200 space-y-1.5">
-                        <div className="flex items-center justify-between text-[11px] font-bold text-purple-950">
+                      <div className="p-2.5 bg-white rounded-xl border border-purple-200 space-y-2">
+                        <div className="flex items-center justify-between text-[11px] font-bold text-purple-950 gap-2">
                           <span>
                             {language === 'bn'
-                              ? `নির্বাচিত কালারসমূহ (${formColors.length}টি):`
-                              : `Selected Colors (${formColors.length}):`}
+                              ? `কালার অনুযায়ী সংখ্যা লিখুন (${formColors.length}টি):`
+                              : `Quantity per Color (${formColors.length}):`}
                           </span>
-                          {formQty && (
-                            <span className="text-[10px] text-purple-700 font-normal">
-                              {language === 'bn' ? `স্টক: ${formQty} ${formUnit}` : `Stock: ${formQty} ${formUnit}`}
-                            </span>
-                          )}
+                          <span className="text-[10px] px-2 py-0.5 rounded-full bg-purple-100 text-purple-800 font-bold tabular-nums">
+                            {language === 'bn'
+                              ? `মোট: ${formatNumber(colorVariantsTotal.hasAny ? colorVariantsTotal.total : parseFloat(formQty) || 0, language)} ${formUnit}`
+                              : `Total: ${colorVariantsTotal.hasAny ? colorVariantsTotal.total : parseFloat(formQty) || 0} ${formUnit}`}
+                          </span>
                         </div>
-                        <div className="flex flex-wrap gap-1.5">
+
+                        <div className="space-y-1.5">
                           {formColors.map((colorName) => {
                             const matchedCol = COMMON_COLORS.find((c) => c.name === colorName);
+                            const currentVal = formColorQtys[colorName] ?? '';
+                            const numVal = parseFloat(currentVal) || 0;
                             return (
-                              <span
+                              <div
                                 key={colorName}
-                                className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-purple-100 text-purple-900 border border-purple-300 rounded-lg text-xs font-bold animate-in fade-in"
+                                className="flex items-center justify-between gap-2 px-2.5 py-1.5 bg-purple-50/60 border border-purple-200/80 rounded-xl"
                               >
-                                {matchedCol ? (
-                                  <span className={`w-2.5 h-2.5 rounded-full ${matchedCol.bg}`} />
-                                ) : (
-                                  <span className="w-2.5 h-2.5 rounded-full bg-purple-500" />
-                                )}
-                                <span>{colorName}</span>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    const next = formColors.filter((c) => c !== colorName);
-                                    setFormColors(next);
-                                    setFormColor(next.join(', '));
-                                  }}
-                                  className="text-purple-600 hover:text-rose-600 hover:bg-purple-200 rounded-full w-4 h-4 flex items-center justify-center text-xs ml-0.5"
-                                  title="বাদ দিন"
-                                >
-                                  ✕
-                                </button>
-                              </span>
+                                <div className="flex items-center gap-2 min-w-0">
+                                  {matchedCol ? (
+                                    <span className={`w-3.5 h-3.5 rounded-full shrink-0 shadow-2xs ${matchedCol.bg}`} />
+                                  ) : (
+                                    <span className="w-3.5 h-3.5 rounded-full shrink-0 bg-purple-500" />
+                                  )}
+                                  <span className="font-bold text-slate-900 text-xs truncate">
+                                    {colorName}
+                                  </span>
+                                </div>
+
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleUpdateColorVariantQty(
+                                        colorName,
+                                        String(Math.max(0, numVal - 1))
+                                      )
+                                    }
+                                    className="w-6 h-6 rounded-lg bg-white border border-purple-200 text-purple-800 hover:bg-purple-100 font-bold text-xs flex items-center justify-center cursor-pointer"
+                                    title="১ কমান"
+                                  >
+                                    −
+                                  </button>
+                                  <input
+                                    type="number"
+                                    step="any"
+                                    min="0"
+                                    value={currentVal}
+                                    onChange={(e) =>
+                                      handleUpdateColorVariantQty(colorName, e.target.value)
+                                    }
+                                    placeholder="0"
+                                    className="w-14 px-1.5 py-1 bg-white border border-purple-300 rounded-lg text-center text-xs font-bold text-slate-900 tabular-nums focus:outline-none focus:ring-2 focus:ring-purple-500"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleUpdateColorVariantQty(colorName, String(numVal + 1))
+                                    }
+                                    className="w-6 h-6 rounded-lg bg-white border border-purple-200 text-purple-800 hover:bg-purple-100 font-bold text-xs flex items-center justify-center cursor-pointer"
+                                    title="১ বাড়ান"
+                                  >
+                                    +
+                                  </button>
+                                  <span className="text-[10px] text-slate-500 w-7 text-center">
+                                    {formatUnit(formUnit, language)}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const next = formColors.filter((c) => c !== colorName);
+                                      const nextQtys = { ...formColorQtys };
+                                      delete nextQtys[colorName];
+                                      setFormColors(next);
+                                      setFormColor(next.join(', '));
+                                      setFormColorQtys(nextQtys);
+                                      const remainingSum = next.reduce((acc, c) => {
+                                        const v = parseFloat(nextQtys[c] || '');
+                                        return !isNaN(v) && v >= 0 ? acc + v : acc;
+                                      }, 0);
+                                      const anyRemaining = next.some(
+                                        (c) => nextQtys[c] !== undefined && nextQtys[c].trim() !== ''
+                                      );
+                                      if (anyRemaining) {
+                                        setFormQty(String(Math.round(remainingSum * 100) / 100));
+                                      }
+                                    }}
+                                    className="text-purple-500 hover:text-rose-600 hover:bg-rose-50 rounded-lg w-6 h-6 flex items-center justify-center text-xs cursor-pointer"
+                                    title="বাদ দিন"
+                                  >
+                                    ✕
+                                  </button>
+                                </div>
+                              </div>
                             );
                           })}
                         </div>
+
+                        <p className="text-[10px] text-purple-700 leading-snug pt-0.5">
+                          {language === 'bn'
+                            ? '💡 যেমন: কালো = 2, লাল = 3, নীল = 1 লিখলে মোট স্টক স্বয়ংক্রিয়ভাবে 6 পিস হয়ে যাবে এবং বিক্রির সময় কালার অনুযায়ী আলাদা স্টক কমবে।'
+                            : '💡 Tip: Enter qty per color (e.g. Black=2, Red=3, Blue=1). Total stock updates automatically and deducts per color on each sale.'}
+                        </p>
                       </div>
                     )}
 
@@ -2045,25 +2298,55 @@ export const StockView: React.FC<StockViewProps> = ({ initialFilter = 'available
             </div>
 
             <div className="space-y-4 overflow-y-auto pr-1 flex-1 text-xs">
-              <div className="p-3 bg-indigo-50/80 border border-indigo-200/80 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                <div className="text-[11px] text-indigo-950 space-y-0.5">
-                  <div className="font-bold">
-                    {language === 'bn' ? 'এক্সেল থেকে CSV ফরমেট গাইড:' : 'Excel CSV Format Guide:'}
+              <div className="p-3.5 bg-indigo-50/90 border border-indigo-200/80 rounded-2xl space-y-2.5">
+                <div className="text-[11px] text-indigo-950 space-y-1 leading-relaxed">
+                  <div className="font-bold flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                    <span>
+                      {language === 'bn'
+                        ? 'একাধিক কালার ও কোয়ান্টিটিসহ Excel টেম্পলেট গাইড:'
+                        : 'Excel Template Guide (Multi-Color & Quantity):'}
+                    </span>
                   </div>
-                  <div className="text-indigo-800">
+                  <p className="text-indigo-900">
+                    <strong>{language === 'bn' ? 'পদ্ধতি ১ (এক সারিতে):' : 'Option 1 (One row):'}</strong>{' '}
+                    <code className="bg-white px-1.5 py-0.5 rounded border border-indigo-200 font-mono text-[10px]">
+                      colorVariants
+                    </code>{' '}
                     {language === 'bn'
-                      ? 'আবশ্যিক কলাম: name, qty, sellPrice | ঐচ্ছিক: unit, buyPrice, category, color, packagingPrice, barcode'
-                      : 'Required: name, qty, sellPrice | Optional: unit, buyPrice, category, color, packagingPrice, barcode'}
-                  </div>
+                      ? 'কলামে লিখুন:'
+                      : 'column:'}{' '}
+                    <code className="bg-white px-1.5 py-0.5 rounded border border-indigo-200 text-[10px]">
+                      কালো:2, লাল:3, নীল:1
+                    </code>{' '}
+                    {language === 'bn' ? '(মোট স্টক অটো 6 হয়ে যাবে)' : '(auto-totals to 6)'}
+                  </p>
+                  <p className="text-indigo-900">
+                    <strong>{language === 'bn' ? 'পদ্ধতি ২ (আলাদা সারিতে):' : 'Option 2 (Separate rows):'}</strong>{' '}
+                    {language === 'bn'
+                      ? 'একই পণ্যের নাম দিয়ে আলাদা সারিতে color ও qty লিখুন (যেমন: লেডিস ব্যাগ | 2 | কালো, লেডিস ব্যাগ | 3 | লাল) — অ্যাপ অটো মার্জ করে ১টি প্রোডাক্টে রাখবে!'
+                      : 'Repeat the same product name with each color & qty per row — auto-merged into one product!'}
+                  </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={downloadProductCSVTemplate}
-                  className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-[11px] font-bold flex items-center gap-1.5 shrink-0 transition cursor-pointer self-start sm:self-auto"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>{language === 'bn' ? 'টেমপ্লেট ডাউনলোড' : 'Download Template'}</span>
-                </button>
+
+                <div className="flex flex-wrap gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={downloadProductExcelTemplate}
+                    className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-[11px] font-bold flex items-center gap-1.5 shrink-0 transition cursor-pointer whitespace-nowrap"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>{language === 'bn' ? 'Excel টেম্পলেট (.xls)' : 'Excel Template (.xls)'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={downloadProductCSVTemplate}
+                    className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-[11px] font-bold flex items-center gap-1.5 shrink-0 transition cursor-pointer whitespace-nowrap"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>{language === 'bn' ? 'CSV টেম্পলেট (.csv)' : 'CSV Template (.csv)'}</span>
+                  </button>
+                </div>
               </div>
 
               <div
@@ -2114,23 +2397,47 @@ export const StockView: React.FC<StockViewProps> = ({ initialFilter = 'available
                       ? `প্রিভিউ (${toBengaliNumber(csvPreview.length)} টি পণ্য পাওয়া গেছে)`
                       : `Preview (${csvPreview.length} products found)`}
                   </h4>
-                  <div className="max-h-48 overflow-y-auto border border-slate-200 rounded-xl">
+                  <div className="max-h-56 overflow-y-auto border border-slate-200 rounded-xl">
                     <table className="w-full text-left text-[11px]">
                       <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 sticky top-0">
                         <tr>
-                          <th className="py-2 px-2.5">{language === 'bn' ? 'পণ্য' : 'Product'}</th>
-                          <th className="py-2 px-2 text-center">{language === 'bn' ? 'স্টক' : 'Stock'}</th>
+                          <th className="py-2 px-2.5">{language === 'bn' ? 'পণ্য ও কালার' : 'Product & Colors'}</th>
+                          <th className="py-2 px-2 text-center">{language === 'bn' ? 'মোট স্টক' : 'Stock'}</th>
                           <th className="py-2 px-2 text-right">{language === 'bn' ? 'ক্রয়' : 'Buy Price'}</th>
                           <th className="py-2 px-2 text-right">{language === 'bn' ? 'বিক্রয়' : 'Sell Price'}</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {csvPreview.slice(0, 15).map((row, idx) => (
+                        {csvPreview.slice(0, 25).map((row, idx) => (
                           <tr key={idx}>
-                            <td className="py-1.5 px-2.5 font-medium">{row.name}</td>
-                            <td className="py-1.5 px-2 text-center">{row.qty} {formatUnit(row.unit, language)}</td>
-                            <td className="py-1.5 px-2 text-right">{formatCurrency(row.buyPrice, language)}</td>
-                            <td className="py-1.5 px-2 text-right">{formatCurrency(row.sellPrice, language)}</td>
+                            <td className="py-1.5 px-2.5">
+                              <div className="font-semibold text-slate-900">{row.name}</div>
+                              {row.colorVariants && row.colorVariants.length > 0 ? (
+                                <div className="flex flex-wrap gap-1 mt-0.5">
+                                  {row.colorVariants.map((v) => (
+                                    <span
+                                      key={v.color}
+                                      className="text-[9px] px-1.5 py-0.2 rounded bg-purple-50 text-purple-800 border border-purple-200 font-semibold tabular-nums"
+                                    >
+                                      {v.color}: {formatNumber(Number(v.qty) || 0, language)}
+                                    </span>
+                                  ))}
+                                </div>
+                              ) : row.color ? (
+                                <div className="text-[10px] text-purple-700 mt-0.5">
+                                  {row.color}
+                                </div>
+                              ) : null}
+                            </td>
+                            <td className="py-1.5 px-2 text-center font-bold tabular-nums whitespace-nowrap">
+                              {formatNumber(row.qty, language)} {formatUnit(row.unit, language)}
+                            </td>
+                            <td className="py-1.5 px-2 text-right tabular-nums whitespace-nowrap">
+                              {formatCurrency(row.buyPrice, language)}
+                            </td>
+                            <td className="py-1.5 px-2 text-right tabular-nums whitespace-nowrap">
+                              {formatCurrency(row.sellPrice, language)}
+                            </td>
                           </tr>
                         ))}
                       </tbody>
@@ -2206,34 +2513,98 @@ export const StockView: React.FC<StockViewProps> = ({ initialFilter = 'available
             </div>
 
             <form onSubmit={handleConfirmRestock} className="space-y-3.5">
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  {language === 'bn' ? 'নতুন যোগ করা পরিমাণ' : 'Added Quantity'} ({restockingProduct.unit}) <span className="text-rose-500">*</span>
-                </label>
-                <div className="relative">
-                  <input
-                    type="number"
-                    step="any"
-                    min="0.01"
-                    required
-                    autoFocus
-                    value={restockQty}
-                    onChange={(e) => setRestockQty(e.target.value)}
-                    placeholder={`যেমন: ১০ ${restockingProduct.unit}`}
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-bold text-slate-800 focus:outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20"
-                  />
-                  <span className="absolute right-3.5 top-2.5 text-xs font-bold text-slate-400">
-                    {restockingProduct.unit}
-                  </span>
-                </div>
-                {restockQty && !isNaN(parseFloat(restockQty)) && (
-                  <p className="text-[11px] text-emerald-600 font-semibold mt-1">
-                    {language === 'bn'
-                      ? `নতুন মোট মজুদ হবে: ${toBengaliNumber((Number(restockingProduct.qty) || 0) + parseFloat(restockQty))} ${restockingProduct.unit}`
-                      : `New total will be: ${(Number(restockingProduct.qty) || 0) + parseFloat(restockQty)} ${restockingProduct.unit}`}
-                  </p>
-                )}
-              </div>
+              {(() => {
+                const restockVariants = getProductColorVariants(restockingProduct);
+                if (restockVariants.length > 0) {
+                  const sumAdded = restockVariants.reduce((sum, v) => {
+                    const n = parseFloat(restockColorAdds[v.color] || '');
+                    return !isNaN(n) && n > 0 ? sum + n : sum;
+                  }, 0);
+                  return (
+                    <div className="p-2.5 bg-purple-50/70 border border-purple-200 rounded-2xl space-y-2">
+                      <div className="flex items-center justify-between text-[11px] font-bold text-purple-900">
+                        <span className="flex items-center gap-1">
+                          <Palette className="w-3.5 h-3.5 text-purple-600" />
+                          {language === 'bn' ? 'কালার অনুযায়ী রিস্টক সংখ্যা যোগ করুন:' : 'Add Stock per Color:'}
+                        </span>
+                        <span className="text-[10px] bg-white px-2 py-0.5 rounded-full border border-purple-200 tabular-nums">
+                          +{formatNumber(sumAdded, language)} {restockingProduct.unit}
+                        </span>
+                      </div>
+                      <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                        {restockVariants.map((v) => (
+                          <div
+                            key={v.color}
+                            className="flex items-center justify-between gap-2 bg-white px-2.5 py-1.5 rounded-xl border border-purple-100 text-xs"
+                          >
+                            <div>
+                              <span className="font-bold text-slate-800">{v.color}</span>
+                              <span className="text-[10px] text-slate-500 ml-1.5 tabular-nums">
+                                ({language === 'bn' ? 'মজুদ' : 'Now'}: {formatNumber(Number(v.qty) || 0, language)})
+                              </span>
+                            </div>
+                            <input
+                              type="number"
+                              step="any"
+                              min="0"
+                              value={restockColorAdds[v.color] ?? ''}
+                              onChange={(e) => {
+                                const next = { ...restockColorAdds, [v.color]: e.target.value };
+                                setRestockColorAdds(next);
+                                const nextSum = restockVariants.reduce((acc, item) => {
+                                  const n = parseFloat(next[item.color] || '');
+                                  return !isNaN(n) && n > 0 ? acc + n : acc;
+                                }, 0);
+                                setRestockQty(nextSum > 0 ? String(Math.round(nextSum * 100) / 100) : '');
+                              }}
+                              placeholder="+0"
+                              className="w-16 px-2 py-1 border border-emerald-300 rounded-lg text-center font-bold text-emerald-800 tabular-nums focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                            />
+                          </div>
+                        ))}
+                      </div>
+                      {sumAdded > 0 && (
+                        <p className="text-[11px] text-emerald-700 font-semibold">
+                          {language === 'bn'
+                            ? `নতুন মোট মজুদ হবে: ${toBengaliNumber((Number(restockingProduct.qty) || 0) + sumAdded)} ${restockingProduct.unit}`
+                            : `New total will be: ${(Number(restockingProduct.qty) || 0) + sumAdded} ${restockingProduct.unit}`}
+                        </p>
+                      )}
+                    </div>
+                  );
+                }
+
+                return (
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      {language === 'bn' ? 'নতুন যোগ করা পরিমাণ' : 'Added Quantity'} ({restockingProduct.unit}) <span className="text-rose-500">*</span>
+                    </label>
+                    <div className="relative">
+                      <input
+                        type="number"
+                        step="any"
+                        min="0.01"
+                        required
+                        autoFocus
+                        value={restockQty}
+                        onChange={(e) => setRestockQty(e.target.value)}
+                        placeholder={`যেমন: ১০ ${restockingProduct.unit}`}
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-sm font-bold text-slate-800 focus:outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20"
+                      />
+                      <span className="absolute right-3.5 top-2.5 text-xs font-bold text-slate-400">
+                        {restockingProduct.unit}
+                      </span>
+                    </div>
+                    {restockQty && !isNaN(parseFloat(restockQty)) && (
+                      <p className="text-[11px] text-emerald-600 font-semibold mt-1">
+                        {language === 'bn'
+                          ? `নতুন মোট মজুদ হবে: ${toBengaliNumber((Number(restockingProduct.qty) || 0) + parseFloat(restockQty))} ${restockingProduct.unit}`
+                          : `New total will be: ${(Number(restockingProduct.qty) || 0) + parseFloat(restockQty)} ${restockingProduct.unit}`}
+                      </p>
+                    )}
+                  </div>
+                );
+              })()}
 
               <div className="grid grid-cols-2 gap-2.5">
                 {!isViewer && (

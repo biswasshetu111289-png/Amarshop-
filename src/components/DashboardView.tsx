@@ -339,7 +339,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({ onNavigate }) => {
     if (!confirmed) return;
 
     try {
-      await deleteSale(targetId, sale.id, sale.productId, sale.qty);
+      await deleteSale(targetId, sale.id, sale.productId, sale.qty, sale.color);
       showToast(
         language === 'bn'
           ? 'বিক্রির রেকর্ড মুছে স্টক পুনরায় ফেরত দেওয়া হয়েছে'

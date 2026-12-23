@@ -262,7 +262,12 @@ export function buildShopSpreadsheetTabs(shop: Shop, data: ShopFullData): TabPay
       const buy = Number(p.buyPrice) || 0;
       const pkg = Number(p.packagingPrice) || 0;
       const sell = Number(p.sellPrice) || 0;
-      const colors = p.colors?.length ? p.colors.join(', ') : p.color || '';
+      const colors =
+        Array.isArray(p.colorVariants) && p.colorVariants.length > 0
+          ? p.colorVariants.map((v) => `${v.color}:${Number(v.qty) || 0}`).join(', ')
+          : p.colors?.length
+          ? p.colors.join(', ')
+          : p.color || '';
       return [
         p.id,
         p.name || '',

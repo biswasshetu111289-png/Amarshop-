@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
+import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
 import {
   User,
   onAuthStateChanged,
@@ -8,10 +8,8 @@ import {
   sendPasswordResetEmail,
   GoogleAuthProvider,
   signInWithPopup,
-  reauthenticateWithPopup,
-  linkWithPopup,
 } from 'firebase/auth';
-import { auth } from '../firebase';
+import { auth, getWorkspaceAuth } from '../firebase';
 import { seedSampleProducts } from '../services/storeService';
 
 export const WORKSPACE_SCOPES = [
@@ -21,6 +19,36 @@ export const WORKSPACE_SCOPES = [
 
 // In-memory cache ONLY (never localStorage/sessionStorage)
 let cachedWorkspaceToken: string | null = null;
+let cachedWorkspaceTokenExpiresAt = 0;
+let pendingWorkspaceAuthPromise: Promise<string> | null = null;
+
+// Google OAuth access tokens last 3600s (60 min); refresh proactively after 55 min
+const WORKSPACE_TOKEN_TTL_MS = 55 * 60 * 1000;
+const WORKSPACE_EMAIL_HINT_KEY = 'amar_business_workspace_email_v1';
+
+function isCachedTokenValid(): boolean {
+  return Boolean(cachedWorkspaceToken && Date.now() < cachedWorkspaceTokenExpiresAt);
+}
+
+function getSavedWorkspaceEmailHint(): string | null {
+  try {
+    return localStorage.getItem(WORKSPACE_EMAIL_HINT_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function saveWorkspaceEmailHint(email: string | null) {
+  try {
+    if (email) {
+      localStorage.setItem(WORKSPACE_EMAIL_HINT_KEY, email);
+    } else {
+      localStorage.removeItem(WORKSPACE_EMAIL_HINT_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
 
 export interface AppUser {
   uid: string;
@@ -35,12 +63,19 @@ interface LocalUserRecord {
   createdAt: string;
 }
 
+export interface ConnectWorkspaceOptions {
+  forceAccountSelect?: boolean;
+  forceConsent?: boolean;
+}
+
 interface AuthContextType {
   user: AppUser | null;
   loading: boolean;
   hasWorkspaceToken: boolean;
+  connectedWorkspaceEmail: string | null;
   getWorkspaceToken: () => string | null;
-  connectGoogleWorkspace: () => Promise<string>;
+  ensureWorkspaceToken: () => Promise<string>;
+  connectGoogleWorkspace: (options?: ConnectWorkspaceOptions) => Promise<string>;
   clearWorkspaceToken: () => void;
   login: (email: string, pass: string) => Promise<void>;
   register: (email: string, pass: string) => Promise<void>;
@@ -57,7 +92,9 @@ const AuthContext = createContext<AuthContextType>({
   user: null,
   loading: true,
   hasWorkspaceToken: false,
+  connectedWorkspaceEmail: null,
   getWorkspaceToken: () => null,
+  ensureWorkspaceToken: async () => '',
   connectGoogleWorkspace: async () => '',
   clearWorkspaceToken: () => {},
   login: async () => {},
@@ -104,14 +141,27 @@ function isAuthEmailMatch(e1: string, e2: string): boolean {
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<AppUser | null>(null);
   const [loading, setLoading] = useState(true);
-  const [hasWorkspaceToken, setHasWorkspaceToken] = useState<boolean>(false);
+  const [hasWorkspaceToken, setHasWorkspaceToken] = useState<boolean>(() => isCachedTokenValid());
+  const [connectedWorkspaceEmail, setConnectedWorkspaceEmail] = useState<string | null>(() =>
+    getSavedWorkspaceEmailHint()
+  );
+  const hadFirebaseUserRef = useRef<boolean>(false);
 
   const clearWorkspaceToken = useCallback(() => {
     cachedWorkspaceToken = null;
+    cachedWorkspaceTokenExpiresAt = 0;
     setHasWorkspaceToken(false);
   }, []);
 
   const getWorkspaceToken = useCallback(() => {
+    if (!isCachedTokenValid()) {
+      if (cachedWorkspaceToken) {
+        cachedWorkspaceToken = null;
+        cachedWorkspaceTokenExpiresAt = 0;
+        setHasWorkspaceToken(false);
+      }
+      return null;
+    }
     return cachedWorkspaceToken;
   }, []);
 
@@ -123,27 +173,60 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const unsubscribe = onAuthStateChanged(auth, (fbUser: User | null) => {
       if (!isMounted) return;
       if (fbUser) {
-        setUser({
-          uid: fbUser.uid,
-          email: fbUser.email,
-          displayName: fbUser.displayName,
+        hadFirebaseUserRef.current = true;
+        setUser((prev) => {
+          if (
+            prev &&
+            prev.uid === fbUser.uid &&
+            prev.email === fbUser.email &&
+            prev.displayName === fbUser.displayName
+          ) {
+            return prev;
+          }
+          return {
+            uid: fbUser.uid,
+            email: fbUser.email,
+            displayName: fbUser.displayName,
+          };
         });
-        setHasWorkspaceToken(Boolean(cachedWorkspaceToken));
+        setHasWorkspaceToken(isCachedTokenValid());
         setLoading(false);
       } else {
-        cachedWorkspaceToken = null;
-        setHasWorkspaceToken(false);
-        // If no Firebase Auth user, check local session
+        // Clear in-memory token if the Firebase user signed out or no local session exists
+        let restoredUser: AppUser | null = null;
         try {
           const savedSession = localStorage.getItem(CURRENT_SESSION_KEY);
           if (savedSession) {
             const parsed = JSON.parse(savedSession) as AppUser;
             if (parsed && parsed.uid && parsed.email) {
-              setUser(parsed);
+              restoredUser = parsed;
             }
           }
         } catch {
           // ignore parsing error
+        }
+
+        if (hadFirebaseUserRef.current || !restoredUser) {
+          cachedWorkspaceToken = null;
+          cachedWorkspaceTokenExpiresAt = 0;
+          setHasWorkspaceToken(false);
+        } else {
+          setHasWorkspaceToken(isCachedTokenValid());
+        }
+        hadFirebaseUserRef.current = false;
+
+        if (restoredUser) {
+          setUser((prev) => {
+            if (
+              prev &&
+              prev.uid === restoredUser!.uid &&
+              prev.email === restoredUser!.email &&
+              prev.displayName === restoredUser!.displayName
+            ) {
+              return prev;
+            }
+            return restoredUser;
+          });
         }
         setLoading(false);
       }
@@ -283,53 +366,89 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     localStorage.setItem(CURRENT_SESSION_KEY, JSON.stringify(appUser));
   }, []);
 
-  // Obtain / refresh Google Workspace access token (Sheets & Drive) explicitly when user requests Sheets sync
-  const connectGoogleWorkspace = useCallback(async (): Promise<string> => {
-    const provider = new GoogleAuthProvider();
-    WORKSPACE_SCOPES.forEach((scope) => provider.addScope(scope));
-
-    let result;
-    const currentFbUser = auth.currentUser;
-    if (currentFbUser) {
-      const hasGoogleProvider = currentFbUser.providerData.some(
-        (p) => p.providerId === 'google.com'
-      );
-      if (hasGoogleProvider) {
-        provider.setCustomParameters({
-          prompt: 'consent',
-          ...(currentFbUser.email ? { login_hint: currentFbUser.email } : {}),
-        });
-        result = await reauthenticateWithPopup(currentFbUser, provider);
-      } else {
-        provider.setCustomParameters({ prompt: 'consent select_account' });
-        try {
-          result = await linkWithPopup(currentFbUser, provider);
-        } catch (linkErr: any) {
-          const code = linkErr?.code || '';
-          if (
-            code.includes('credential-already-in-use') ||
-            code.includes('provider-already-linked') ||
-            code.includes('email-already-in-use')
-          ) {
-            result = await signInWithPopup(auth, provider);
-          } else {
-            throw linkErr;
-          }
-        }
+  // Obtain / refresh Google Workspace access token (Sheets & Drive) using the isolated workspaceAuth instance
+  // so main app users are NEVER signed out or switched when connecting/refreshing Google Sheets backup.
+  const connectGoogleWorkspace = useCallback(
+    async (options: ConnectWorkspaceOptions = {}): Promise<string> => {
+      if (pendingWorkspaceAuthPromise) {
+        return pendingWorkspaceAuthPromise;
       }
-    } else {
-      result = await signInWithPopup(auth, provider);
-    }
 
-    const oauthCred = GoogleAuthProvider.credentialFromResult(result);
-    if (!oauthCred?.accessToken) {
-      throw new Error('গুগল শিটস অ্যাক্সেস টোকেন পাওয়া যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।');
-    }
+      const runAuth = async (): Promise<string> => {
+        const workspaceAuth = getWorkspaceAuth();
+        const hintEmail =
+          (!options.forceAccountSelect &&
+            (connectedWorkspaceEmail ||
+              workspaceAuth.currentUser?.email ||
+              (auth.currentUser?.providerData.some((p) => p.providerId === 'google.com')
+                ? auth.currentUser.email
+                : null))) ||
+          undefined;
 
-    cachedWorkspaceToken = oauthCred.accessToken;
-    setHasWorkspaceToken(true);
-    return oauthCred.accessToken;
-  }, []);
+        const buildProvider = (forceConsentPrompt: boolean) => {
+          const provider = new GoogleAuthProvider();
+          WORKSPACE_SCOPES.forEach((scope) => provider.addScope(scope));
+
+          const customParams: Record<string, string> = {};
+          if (options.forceAccountSelect) {
+            customParams.prompt = 'select_account';
+          } else if (forceConsentPrompt || options.forceConsent) {
+            customParams.prompt = 'consent';
+          } else if (!hintEmail) {
+            customParams.prompt = 'select_account';
+          }
+          if (hintEmail && !options.forceAccountSelect) {
+            customParams.login_hint = hintEmail;
+          }
+
+          if (Object.keys(customParams).length > 0) {
+            provider.setCustomParameters(customParams);
+          }
+          return provider;
+        };
+
+        let result = await signInWithPopup(workspaceAuth, buildProvider(false));
+        let oauthCred = GoogleAuthProvider.credentialFromResult(result);
+
+        // If Google didn't return an access token without explicit consent prompt, retry once with consent
+        if (!oauthCred?.accessToken && !options.forceConsent) {
+          result = await signInWithPopup(workspaceAuth, buildProvider(true));
+          oauthCred = GoogleAuthProvider.credentialFromResult(result);
+        }
+
+        if (!oauthCred?.accessToken) {
+          throw new Error('গুগল শিটস অ্যাক্সেস টোকেন পাওয়া যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।');
+        }
+
+        cachedWorkspaceToken = oauthCred.accessToken;
+        cachedWorkspaceTokenExpiresAt = Date.now() + WORKSPACE_TOKEN_TTL_MS;
+        setHasWorkspaceToken(true);
+
+        const linkedEmail = result.user?.email || hintEmail || null;
+        if (linkedEmail) {
+          setConnectedWorkspaceEmail(linkedEmail);
+          saveWorkspaceEmailHint(linkedEmail);
+        }
+
+        return oauthCred.accessToken;
+      };
+
+      pendingWorkspaceAuthPromise = runAuth().finally(() => {
+        pendingWorkspaceAuthPromise = null;
+      });
+
+      return pendingWorkspaceAuthPromise;
+    },
+    [connectedWorkspaceEmail]
+  );
+
+  // Returns valid cached access token immediately, or seamlessly refreshes it without signing out main user
+  const ensureWorkspaceToken = useCallback(async (): Promise<string> => {
+    if (isCachedTokenValid() && cachedWorkspaceToken) {
+      return cachedWorkspaceToken;
+    }
+    return connectGoogleWorkspace({ forceAccountSelect: false });
+  }, [connectGoogleWorkspace]);
 
   // 1-Click Demo Login
   const loginAsDemo = useCallback(async () => {
@@ -366,8 +485,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } catch {
       // ignore
     }
+    try {
+      await fbSignOut(getWorkspaceAuth());
+    } catch {
+      // ignore
+    }
     cachedWorkspaceToken = null;
+    cachedWorkspaceTokenExpiresAt = 0;
     setHasWorkspaceToken(false);
+    setConnectedWorkspaceEmail(null);
+    saveWorkspaceEmailHint(null);
     localStorage.removeItem(CURRENT_SESSION_KEY);
     localStorage.removeItem('amar_business_active_shop_id_v2');
     setUser(null);
@@ -395,7 +522,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         user,
         loading,
         hasWorkspaceToken,
+        connectedWorkspaceEmail,
         getWorkspaceToken,
+        ensureWorkspaceToken,
         connectGoogleWorkspace,
         clearWorkspaceToken,
         login,

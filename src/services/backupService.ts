@@ -147,6 +147,7 @@ export async function parseBackupFile(file: File): Promise<StoreBackupData> {
         packagingPrice: p.packagingPrice ? Number(p.packagingPrice) : 0,
         color: p.color || '',
         colors: p.colors || (p.color ? [p.color] : []),
+        colorVariants: Array.isArray(p.colorVariants) ? p.colorVariants : [],
         imageUrl: p.imageUrl || '',
         barcode: p.barcode || '',
       }))
@@ -234,6 +235,7 @@ export async function restoreBackupIntoShop(
           packagingPrice: Number(p.packagingPrice) || 0,
           color: p.color || '',
           colors: p.colors || (p.color ? [p.color] : []),
+          colorVariants: Array.isArray(p.colorVariants) ? p.colorVariants : [],
           imageUrl: p.imageUrl || '',
           barcode: p.barcode || '',
           createdAt: serverTimestamp(),

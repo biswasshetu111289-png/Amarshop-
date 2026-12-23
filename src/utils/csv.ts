@@ -1,3 +1,9 @@
+import { ProductColorVariant } from '../types';
+import {
+  mergeColorVariants,
+  parseColorVariantsInput,
+} from './colorVariants';
+
 export interface ParsedProductRow {
   name: string;
   qty: number;
@@ -6,6 +12,8 @@ export interface ParsedProductRow {
   sellPrice: number;
   category: string;
   color?: string;
+  colors?: string[];
+  colorVariants?: ProductColorVariant[];
   packagingPrice?: number;
   barcode?: string;
 }
@@ -39,6 +47,15 @@ function parseFlexibleNumber(raw: string | undefined): number {
   return parseFloat(converted.replace(/[^0-9.]/g, '')) || 0;
 }
 
+function escapeXml(str: string): string {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
 /**
  * Robust CSV Line Parser handling quotes and commas
  */
@@ -67,29 +84,171 @@ function parseCSVLine(text: string): string[] {
   return result;
 }
 
+const PRODUCT_TEMPLATE_HEADERS = [
+  'name',
+  'qty',
+  'unit',
+  'buyPrice',
+  'sellPrice',
+  'category',
+  'color',
+  'colorVariants',
+  'packagingPrice',
+  'barcode',
+];
+
+const PRODUCT_TEMPLATE_SAMPLE_ROWS: string[][] = [
+  // Method 1: Single row with multiple colors & quantities in colorVariants column
+  [
+    'মেনস লেদার ওয়ালেট',
+    '6',
+    'পিস',
+    '350',
+    '650',
+    'Wallet',
+    '',
+    'কালো:2, লাল:3, নীল:1',
+    '20',
+    '200100200301',
+  ],
+  // Method 2: Multiple rows with same product name (one row per color & qty - auto-merged!)
+  [
+    'লেডিস শোল্ডার ব্যাগ',
+    '2',
+    'পিস',
+    '750',
+    '1250',
+    'Bag',
+    'কালো',
+    '',
+    '30',
+    '200100200302',
+  ],
+  [
+    'লেডিস শোল্ডার ব্যাগ',
+    '3',
+    'পিস',
+    '750',
+    '1250',
+    'Bag',
+    'লাল',
+    '',
+    '30',
+    '200100200302',
+  ],
+  [
+    'লেডিস শোল্ডার ব্যাগ',
+    '1',
+    'পিস',
+    '750',
+    '1250',
+    'Bag',
+    'নীল',
+    '',
+    '30',
+    '200100200302',
+  ],
+  // Method 3: Simple single-color product
+  [
+    'ক্লাসিক মেনস ওয়াচ',
+    '10',
+    'পিস',
+    '500',
+    '950',
+    'Watch',
+    'সোনালী',
+    '',
+    '25',
+    '200100200303',
+  ],
+];
+
 export function downloadProductCSVTemplate(): void {
-  const headers = [
-    'name',
-    'qty',
-    'unit',
-    'buyPrice',
-    'sellPrice',
-    'category',
-    'color',
-    'packagingPrice',
-    'barcode',
+  const csvLines = [
+    PRODUCT_TEMPLATE_HEADERS.join(','),
+    ...PRODUCT_TEMPLATE_SAMPLE_ROWS.map((r) =>
+      r.map((v) => (v.includes(',') || v.includes('"') ? `"${v.replace(/"/g, '""')}"` : v)).join(',')
+    ),
   ];
-  const sampleRows = [
-    ['মেনস লেদার ওয়ালেট', '20', 'পিস', '350', '650', 'Wallet', 'কালো, বাদামী', '20', '200100200301'],
-    ['লেডিস শোল্ডার ব্যাগ', '15', 'পিস', '750', '1250', 'Bag', 'লাল', '30', '200100200302'],
-  ];
-  const csvLines = [headers.join(','), ...sampleRows.map((r) => r.map((v) => (v.includes(',') ? `"${v}"` : v)).join(','))];
   const bom = '\uFEFF';
   const blob = new Blob([bom + csvLines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = 'amar_business_product_template.csv';
+  a.download = 'amar_business_product_color_template.csv';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+/**
+ * Download a formatted Excel Workbook (.xls) template with color+quantity sample rows
+ * and a dedicated Bengali instructions sheet.
+ */
+export function downloadProductExcelTemplate(): void {
+  const buildRow = (cells: string[], isHeader = false) =>
+    `<Row>${cells
+      .map((val) => {
+        const isNum = !isHeader && val !== '' && /^\d+(\.\d+)?$/.test(val);
+        const type = isNum ? 'Number' : 'String';
+        const styleAttr = isHeader ? ' ss:StyleID="Header"' : '';
+        return `<Cell${styleAttr}><Data ss:Type="${type}">${escapeXml(val)}</Data></Cell>`;
+      })
+      .join('')}</Row>`;
+
+  const productSheetRows = [
+    buildRow(PRODUCT_TEMPLATE_HEADERS, true),
+    ...PRODUCT_TEMPLATE_SAMPLE_ROWS.map((r) => buildRow(r, false)),
+  ].join('');
+
+  const guideRows = [
+    buildRow(['বিষয়', 'বিস্তারিত নিয়ম ও উদাহরণ'], true),
+    buildRow([
+      'পদ্ধতি ১ (এক সারিতে সব কালার ও সংখ্যা)',
+      'colorVariants কলামে লিখুন: কালো:2, লাল:3, নীল:1 (qty কলামে মোট সংখ্যা 6 লিখুন অথবা ফাঁকা রাখলেও অ্যাপ অটো যোগ করে নেবে)।',
+    ]),
+    buildRow([
+      'পদ্ধতি ২ (আলাদা সারিতে প্রতিটি কালার)',
+      'একই প্রোডাক্টের নাম (name) লিখে প্রতি সারিতে আলাদা color ও qty দিন। যেমন: সারি ১: লেডিস ব্যাগ | 2 | কালো, সারি ২: লেডিস ব্যাগ | 3 | লাল, সারি ৩: লেডিস ব্যাগ | 1 | নীল। অ্যাপ অটো একসাথে মোট 6 পিস করে নেবে!',
+    ]),
+    buildRow([
+      'সমর্থিত ফরমেট',
+      'কালো:2, লাল:3 অথবা Black:2, Red:3 অথবা কালো=2, লাল=3 অথবা কালো (2), লাল (3) অথবা বাংলা সংখ্যা কালো:২, লাল:৩।',
+    ]),
+    buildRow([
+      'আবশ্যিক কলাম',
+      'name (পণ্যের নাম), qty (পরিমাণ — colorVariants দিলে ফাঁকা থাকলেও হবে), sellPrice (বিক্রয় মূল্য)।',
+    ]),
+    buildRow([
+      'আপলোড করার নিয়ম',
+      'এক্সেলে ডাটা পূরণ করে File > Save As > "CSV UTF-8 (.csv)" ফরমেটে সেভ করুন, তারপর অ্যাপে "CSV ইমপোর্ট" বাটনে ক্লিক করে আপলোড করুন। (স্যাম্পল সারিগুলো ডিলিট করে আপনার আসল পণ্য লিখুন।)',
+    ]),
+  ].join('');
+
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<?mso-application progid="Excel.Sheet"?>
+<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"
+ xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
+ <Styles>
+  <Style ss:ID="Header">
+   <Font ss:Bold="1" ss:Color="#FFFFFF"/>
+   <Interior ss:Color="#1E293B" ss:Pattern="Solid"/>
+  </Style>
+ </Styles>
+ <Worksheet ss:Name="Products_Template">
+  <Table>${productSheetRows}</Table>
+ </Worksheet>
+ <Worksheet ss:Name="Instructions_BN">
+  <Table>${guideRows}</Table>
+ </Worksheet>
+</Workbook>`;
+
+  const blob = new Blob([xml], { type: 'application/vnd.ms-excel;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'amar_business_product_color_template.xls';
   document.body.appendChild(a);
   a.click();
   a.remove();
@@ -112,59 +271,177 @@ export function parseProductCSV(csvContent: string): { rows: ParsedProductRow[];
   );
 
   // Find indices for headers (supports English & Bengali headers)
-  const nameIdx = rawHeaders.findIndex((h) => h.includes('name') || h.includes('নাম') || h.includes('product') || h.includes('পণ্য'));
-  const qtyIdx = rawHeaders.findIndex((h) => h.includes('qty') || h.includes('পরিমাণ') || h.includes('quantity') || h.includes('stock') || h.includes('মজুদ') || h.includes('সংখ্যা'));
+  const nameIdx = rawHeaders.findIndex(
+    (h) => h.includes('name') || h.includes('নাম') || h.includes('product') || h.includes('পণ্য')
+  );
+  const qtyIdx = rawHeaders.findIndex(
+    (h) =>
+      h.includes('qty') ||
+      h.includes('পরিমাণ') ||
+      h.includes('quantity') ||
+      h.includes('stock') ||
+      h.includes('মজুদ') ||
+      h.includes('সংখ্যা')
+  );
   const unitIdx = rawHeaders.findIndex((h) => h.includes('unit') || h.includes('একক'));
-  const buyPriceIdx = rawHeaders.findIndex((h) => h.includes('buy') || h.includes('cost') || h.includes('ক্রয়') || h.includes('ক্রয়') || h.includes('কেনা'));
-  const sellPriceIdx = rawHeaders.findIndex((h) => h.includes('sell') || h.includes('বিক্রয়') || h.includes('বিক্রয়') || h.includes('price') || h.includes('দাম'));
-  const catIdx = rawHeaders.findIndex((h) => h.includes('category') || h.includes('ক্যাটাগরি') || h.includes('টাইপ'));
-  const colorIdx = rawHeaders.findIndex((h) => h.includes('color') || h.includes('কালার') || h.includes('রং') || h.includes('রঙ'));
-  const packagingIdx = rawHeaders.findIndex((h) => h.includes('pack') || h.includes('প্যাকেজিং') || h.includes('প্যাক'));
-  const barcodeIdx = rawHeaders.findIndex((h) => h.includes('barcode') || h.includes('sku') || h.includes('বারকোড') || h.includes('কোড'));
+  const buyPriceIdx = rawHeaders.findIndex(
+    (h) =>
+      h.includes('buy') ||
+      h.includes('cost') ||
+      h.includes('ক্রয়') ||
+      h.includes('ক্রয়') ||
+      h.includes('কেনা')
+  );
+  const sellPriceIdx = rawHeaders.findIndex(
+    (h) =>
+      h.includes('sell') ||
+      h.includes('বিক্রয়') ||
+      h.includes('বিক্রয়') ||
+      h.includes('price') ||
+      h.includes('দাম')
+  );
+  const catIdx = rawHeaders.findIndex(
+    (h) => h.includes('category') || h.includes('ক্যাটাগরি') || h.includes('টাইপ')
+  );
+  const colorVariantsIdx = rawHeaders.findIndex(
+    (h) =>
+      h.includes('colorvariant') ||
+      h.includes('colourvariant') ||
+      h.includes('variant') ||
+      h.includes('কালারস্টক') ||
+      h.includes('কালারভ্যারিয়েন্ট') ||
+      h.includes('কালারভ্যারিয়েন্ট') ||
+      h.includes('রংসংখ্যা') ||
+      h.includes('কালারসংখ্যা')
+  );
+  const colorIdx = rawHeaders.findIndex(
+    (h, idx) =>
+      idx !== colorVariantsIdx &&
+      (h.includes('color') || h.includes('colour') || h.includes('কালার') || h.includes('রং') || h.includes('রঙ'))
+  );
+  const packagingIdx = rawHeaders.findIndex(
+    (h) => h.includes('pack') || h.includes('প্যাকেজিং') || h.includes('প্যাক')
+  );
+  const barcodeIdx = rawHeaders.findIndex(
+    (h) => h.includes('barcode') || h.includes('sku') || h.includes('বারকোড') || h.includes('কোড')
+  );
 
-  if (nameIdx === -1 || qtyIdx === -1 || sellPriceIdx === -1) {
+  if (nameIdx === -1 || (qtyIdx === -1 && colorVariantsIdx === -1) || sellPriceIdx === -1) {
     return {
       rows: [],
-      errors: ['হেডারে প্রয়োজনীয় কলাম পাওয়া যায়নি। আবশ্যিক হেডার: name, qty, sellPrice (সাথে unit, buyPrice, category, color, packagingPrice, barcode দিতে পারেন)'],
+      errors: [
+        'হেডারে প্রয়োজনীয় কলাম পাওয়া যায়নি। আবশ্যিক হেডার: name, qty, sellPrice (সাথে unit, buyPrice, category, color, colorVariants, packagingPrice, barcode দিতে পারেন)',
+      ],
     };
   }
 
-  const rows: ParsedProductRow[] = [];
+  const groupedRows = new Map<string, ParsedProductRow>();
   const errors: string[] = [];
 
   for (let i = 1; i < lines.length; i++) {
     const cols = parseCSVLine(lines[i]);
     if (cols.length === 0 || (cols.length === 1 && cols[0] === '')) continue;
 
-    const name = cols[nameIdx] || '';
+    const name = (cols[nameIdx] || '').trim();
     if (!name) {
       errors.push(`সারি ${i + 1}: প্রোডাক্টের নাম নেই।`);
       continue;
     }
 
-    const qty = parseFlexibleNumber(cols[qtyIdx]);
-    const unit = (unitIdx !== -1 && cols[unitIdx]) ? cols[unitIdx].trim() : 'পিস';
+    const rawQtyStr = qtyIdx !== -1 ? cols[qtyIdx] : '';
+    let qty = parseFlexibleNumber(rawQtyStr);
+    const unit = unitIdx !== -1 && cols[unitIdx] ? cols[unitIdx].trim() : 'পিস';
     const buyPrice = buyPriceIdx !== -1 ? parseFlexibleNumber(cols[buyPriceIdx]) : 0;
     const sellPrice = parseFlexibleNumber(cols[sellPriceIdx]);
     const category = catIdx !== -1 ? (cols[catIdx] || '').trim() : '';
-    const color = colorIdx !== -1 ? (cols[colorIdx] || '').trim() : '';
+    const rawColor = colorIdx !== -1 ? (cols[colorIdx] || '').trim() : '';
+    const rawVariants = colorVariantsIdx !== -1 ? (cols[colorVariantsIdx] || '').trim() : '';
     const packagingPrice = packagingIdx !== -1 ? parseFlexibleNumber(cols[packagingIdx]) : 0;
     const barcode = barcodeIdx !== -1 ? (cols[barcodeIdx] || '').trim() : '';
 
-    rows.push({
-      name,
-      qty,
-      unit,
-      buyPrice,
-      sellPrice,
-      category,
-      color,
-      packagingPrice,
-      barcode,
-    });
+    // Parse colorVariants column first, then fallback to color column (supports "কালো:2, লাল:3" in either!)
+    const parsedFromVariantsCol = parseColorVariantsInput(rawVariants);
+    const parsedFromColorCol = parseColorVariantsInput(rawColor);
+
+    let rowVariants: ProductColorVariant[] = [];
+    let rowColors: string[] = [];
+
+    if (parsedFromVariantsCol.hasExplicitQty) {
+      rowVariants = parsedFromVariantsCol.variants;
+      rowColors = parsedFromVariantsCol.colors;
+      if (qty <= 0 && parsedFromVariantsCol.totalQty > 0) {
+        qty = parsedFromVariantsCol.totalQty;
+      }
+    } else if (parsedFromColorCol.hasExplicitQty) {
+      rowVariants = parsedFromColorCol.variants;
+      rowColors = parsedFromColorCol.colors;
+      if (qty <= 0 && parsedFromColorCol.totalQty > 0) {
+        qty = parsedFromColorCol.totalQty;
+      }
+    } else {
+      rowColors =
+        parsedFromColorCol.colors.length > 0
+          ? parsedFromColorCol.colors
+          : parsedFromVariantsCol.colors;
+    }
+
+    const normalizedKey = name.toLowerCase();
+    const existing = groupedRows.get(normalizedKey);
+
+    if (existing) {
+      // Multi-row grouping: same product name on multiple rows (e.g. Black=2, Red=3, Blue=1)
+      const incomingVariants: ProductColorVariant[] =
+        rowVariants.length > 0
+          ? rowVariants
+          : rowColors.length === 1 && qty > 0
+          ? [{ color: rowColors[0], qty }]
+          : [];
+
+      const existingVariants: ProductColorVariant[] =
+        existing.colorVariants && existing.colorVariants.length > 0
+          ? existing.colorVariants
+          : existing.colors && existing.colors.length === 1 && existing.qty > 0
+          ? [{ color: existing.colors[0], qty: existing.qty }]
+          : [];
+
+      if (incomingVariants.length > 0 || existingVariants.length > 0) {
+        const merged = mergeColorVariants([existingVariants, incomingVariants]);
+        existing.colorVariants = merged;
+        existing.colors = merged.map((v) => v.color);
+        existing.color = existing.colors.join(', ');
+        existing.qty = Math.round(
+          merged.reduce((sum, v) => sum + (Number(v.qty) || 0), 0) * 100
+        ) / 100;
+      } else {
+        existing.qty = Math.round((existing.qty + qty) * 100) / 100;
+        const mergedColorSet = new Set([...(existing.colors || []), ...rowColors]);
+        existing.colors = Array.from(mergedColorSet);
+        existing.color = existing.colors.join(', ');
+      }
+
+      if (!existing.category && category) existing.category = category;
+      if (!existing.barcode && barcode) existing.barcode = barcode;
+      if (!existing.buyPrice && buyPrice > 0) existing.buyPrice = buyPrice;
+      if (!existing.sellPrice && sellPrice > 0) existing.sellPrice = sellPrice;
+      if (!existing.packagingPrice && packagingPrice > 0) existing.packagingPrice = packagingPrice;
+    } else {
+      groupedRows.set(normalizedKey, {
+        name,
+        qty,
+        unit,
+        buyPrice,
+        sellPrice,
+        category,
+        color: rowColors.join(', '),
+        colors: rowColors,
+        colorVariants: rowVariants,
+        packagingPrice,
+        barcode,
+      });
+    }
   }
 
-  return { rows, errors };
+  return { rows: Array.from(groupedRows.values()), errors };
 }
 
 export function parseSaleCSV(csvContent: string): { rows: ParsedSaleRow[]; errors: string[] } {

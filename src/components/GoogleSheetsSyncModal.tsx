@@ -48,7 +48,8 @@ export const GoogleSheetsSyncModal: React.FC<GoogleSheetsSyncModalProps> = ({
   const {
     user,
     hasWorkspaceToken,
-    getWorkspaceToken,
+    connectedWorkspaceEmail,
+    ensureWorkspaceToken,
     connectGoogleWorkspace,
     clearWorkspaceToken,
   } = useAuth();
@@ -66,10 +67,10 @@ export const GoogleSheetsSyncModal: React.FC<GoogleSheetsSyncModalProps> = ({
 
   if (!isOpen) return null;
 
-  const handleConnectGoogle = async () => {
+  const handleConnectGoogle = async (forceAccountSelect = false) => {
     setConnectingGoogle(true);
     try {
-      await connectGoogleWorkspace();
+      await connectGoogleWorkspace({ forceAccountSelect });
       showToast(
         language === 'bn'
           ? 'গুগল শিটস ও ড্রাইভ সফলভাবে কানেক্ট হয়েছে!'
@@ -78,31 +79,37 @@ export const GoogleSheetsSyncModal: React.FC<GoogleSheetsSyncModalProps> = ({
       );
     } catch (err: any) {
       console.error('Google Workspace auth failed:', err);
-      showToast(
-        err?.message ||
-          (language === 'bn'
-            ? 'গুগল একাউন্ট কানেক্ট করতে সমস্যা হয়েছে'
-            : 'Failed to connect Google account'),
-        'error'
-      );
+      const msg = err?.code || err?.message || '';
+      if (msg.includes('popup-closed-by-user')) {
+        showToast(
+          language === 'bn'
+            ? 'গুগল সাইন-ইন পপআপ বন্ধ করা হয়েছিল'
+            : 'Google sign-in popup was closed',
+          'warning'
+        );
+      } else if (msg.includes('popup-blocked')) {
+        showToast(
+          language === 'bn'
+            ? 'ব্রাউজার পপআপ ব্লক করেছে! অনুগ্রহ করে পপআপ Allow করে আবার চেষ্টা করুন।'
+            : 'Popup blocked by browser. Please allow popups and try again.',
+          'warning'
+        );
+      } else {
+        showToast(
+          err?.message ||
+            (language === 'bn'
+              ? 'গুগল একাউন্ট কানেক্ট করতে সমস্যা হয়েছে'
+              : 'Failed to connect Google account'),
+          'error'
+        );
+      }
     } finally {
       setConnectingGoogle(false);
     }
   };
 
-  // Step 1 before mutating Google Sheets: prepare explicit confirmation dialog
+  // Step 1 before mutating Google Sheets: ensure valid token seamlessly, then prepare explicit confirmation dialog
   const handlePrepareSync = async (targetShops: Shop[], mode: 'single' | 'all') => {
-    const token = getWorkspaceToken();
-    if (!token) {
-      showToast(
-        language === 'bn'
-          ? 'প্রথমে "Sign in with Google" বাটনে ক্লিক করে গুগল শিটস কানেক্ট করুন'
-          : 'Please sign in with Google first to connect Google Sheets',
-        'warning'
-      );
-      return;
-    }
-
     if (targetShops.length === 0) {
       showToast(
         language === 'bn' ? 'কোনো দোকান পাওয়া যায়নি' : 'No shops found to sync',
@@ -113,6 +120,9 @@ export const GoogleSheetsSyncModal: React.FC<GoogleSheetsSyncModalProps> = ({
 
     setPreparingConfirm(true);
     try {
+      // Seamlessly reuse cached token or refresh it right from the user's click without signing out main app
+      await ensureWorkspaceToken();
+
       const targets = await Promise.all(
         targetShops.map(async (shop) => {
           const data = await fetchShopFullData(shop.id);
@@ -128,32 +138,46 @@ export const GoogleSheetsSyncModal: React.FC<GoogleSheetsSyncModalProps> = ({
       setPendingConfirm({ mode, targets });
     } catch (err: any) {
       console.error('Prepare sync error:', err);
-      showToast(
-        language === 'bn'
-          ? 'দোকানের ডাটা লোড করতে সমস্যা হয়েছে'
-          : 'Failed to prepare shop data',
-        'error'
-      );
+      const msg = err?.code || err?.message || '';
+      if (msg.includes('popup-closed-by-user')) {
+        showToast(
+          language === 'bn'
+            ? 'গুগল সাইন-ইন সম্পন্ন হয়নি। সেভ করতে পপআপে গুগল অ্যাকাউন্ট অনুমোদন করুন।'
+            : 'Google sign-in was cancelled.',
+          'warning'
+        );
+      } else if (msg.includes('popup-blocked')) {
+        showToast(
+          language === 'bn'
+            ? 'ব্রাউজার পপআপ ব্লক করেছে! পপআপ Allow করে আবার চেষ্টা করুন।'
+            : 'Popup blocked! Please allow popups and try again.',
+          'warning'
+        );
+      } else {
+        showToast(
+          err?.message ||
+            (language === 'bn'
+              ? 'গুগল শিটস সংযোগ বা দোকানের ডাটা লোড করতে সমস্যা হয়েছে'
+              : 'Failed to prepare shop data'),
+          'error'
+        );
+      }
     } finally {
       setPreparingConfirm(false);
     }
   };
 
-  // Step 2: Execute sync ONLY after explicit user confirmation
+  // Step 2: Execute sync ONLY after explicit user confirmation (with automatic 401/403 token refresh & retry)
   const handleConfirmedSync = async () => {
     if (!pendingConfirm) return;
-    let token = getWorkspaceToken();
-    if (!token) {
-      setPendingConfirm(null);
-      showToast('গুগল সেশন শেষ হয়ে গেছে, পুনরায় কানেক্ট করুন।', 'warning');
-      return;
-    }
 
     setSyncing(true);
     const updatedResults: Record<string, SheetSyncResult> = { ...recentResults };
     let successCount = 0;
 
     try {
+      let token = await ensureWorkspaceToken();
+
       for (let i = 0; i < pendingConfirm.targets.length; i++) {
         const item = pendingConfirm.targets[i];
         setSyncProgress(
@@ -162,8 +186,26 @@ export const GoogleSheetsSyncModal: React.FC<GoogleSheetsSyncModalProps> = ({
             : `(${i + 1}/${pendingConfirm.targets.length}) Saving "${item.shop.name}"...`
         );
 
-        const result = await syncShopToGoogleSheet(token, item.shop, item.data);
-        updatedResults[item.shop.id] = result;
+        try {
+          const result = await syncShopToGoogleSheet(token, item.shop, item.data);
+          updatedResults[item.shop.id] = result;
+        } catch (syncErr: any) {
+          if (syncErr?.status === 401 || syncErr?.status === 403) {
+            clearWorkspaceToken();
+            setSyncProgress(
+              language === 'bn'
+                ? 'গুগল সেশন নবায়ন করে আবার চেষ্টা করা হচ্ছে...'
+                : 'Refreshing Google access and retrying...'
+            );
+            token = await connectGoogleWorkspace({
+              forceConsent: syncErr?.status === 403,
+            });
+            const retryResult = await syncShopToGoogleSheet(token, item.shop, item.data);
+            updatedResults[item.shop.id] = retryResult;
+          } else {
+            throw syncErr;
+          }
+        }
         successCount++;
       }
 
@@ -179,12 +221,19 @@ export const GoogleSheetsSyncModal: React.FC<GoogleSheetsSyncModalProps> = ({
       );
     } catch (err: any) {
       console.error('Google Sheets sync error:', err);
-      if (err?.status === 401 || err?.status === 403) {
-        clearWorkspaceToken();
-        setPendingConfirm(null);
+      const msg = err?.code || err?.message || '';
+      if (msg.includes('popup-closed-by-user')) {
         showToast(
           language === 'bn'
-            ? 'গুগল অ্যাক্সেস অনুমতির মেয়াদ শেষ হয়েছে। অনুগ্রহ করে আবার "Sign in with Google" করুন।'
+            ? 'গুগল টোকেন নবায়ন বাতিল হয়েছে। আবার "নিশ্চিত করুন ও সেভ করুন" এ ক্লিক করুন।'
+            : 'Google token refresh was cancelled. Please try again.',
+          'warning'
+        );
+      } else if (err?.status === 401 || err?.status === 403) {
+        clearWorkspaceToken();
+        showToast(
+          language === 'bn'
+            ? 'গুগল অ্যাক্সেস অনুমোদন পাওয়া যায়নি। অনুগ্রহ করে আবার "Sign in with Google" করে চেষ্টা করুন।'
             : 'Google access expired or missing permission. Please reconnect with Google.',
           'error'
         );
@@ -261,6 +310,8 @@ export const GoogleSheetsSyncModal: React.FC<GoogleSheetsSyncModalProps> = ({
             className={`p-3.5 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
               hasWorkspaceToken
                 ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                : connectedWorkspaceEmail
+                ? 'bg-sky-50 border-sky-200 text-sky-950'
                 : 'bg-amber-50 border-amber-200 text-amber-950'
             }`}
           >
@@ -269,6 +320,8 @@ export const GoogleSheetsSyncModal: React.FC<GoogleSheetsSyncModalProps> = ({
                 className={`p-2 rounded-xl shrink-0 ${
                   hasWorkspaceToken
                     ? 'bg-emerald-600 text-white'
+                    : connectedWorkspaceEmail
+                    ? 'bg-sky-600 text-white'
                     : 'bg-amber-500 text-white'
                 }`}
               >
@@ -284,6 +337,10 @@ export const GoogleSheetsSyncModal: React.FC<GoogleSheetsSyncModalProps> = ({
                     ? language === 'bn'
                       ? 'গুগল শিটস ও ড্রাইভ কানেক্টেড আছে'
                       : 'Google Sheets & Drive Connected'
+                    : connectedWorkspaceEmail
+                    ? language === 'bn'
+                      ? 'গুগল শিটস অ্যাকাউন্ট সেট করা আছে'
+                      : 'Google Sheets Account Linked'
                     : language === 'bn'
                     ? 'গুগল শিটস কানেক্ট করুন'
                     : 'Connect Your Google Account'}
@@ -291,53 +348,75 @@ export const GoogleSheetsSyncModal: React.FC<GoogleSheetsSyncModalProps> = ({
                 <p className="text-[11px] opacity-85 mt-0.5 leading-relaxed">
                   {hasWorkspaceToken
                     ? language === 'bn'
-                      ? `একাউন্ট (${user?.email || 'Google'}) থেকে সরাসরি গুগল শিটে ডাটা সেভ করতে পারবেন।`
-                      : `Ready to save & update spreadsheets in ${user?.email || 'your Google Drive'}.`
+                      ? `একাউন্ট (${connectedWorkspaceEmail || user?.email || 'Google'}) থেকে সরাসরি গুগল শিটে ডাটা সেভ করতে পারবেন। মূল অ্যাপ সেশন সম্পূর্ণ সুরক্ষিত রয়েছে।`
+                      : `Ready to save & update spreadsheets in ${connectedWorkspaceEmail || user?.email || 'your Google Drive'}.`
+                    : connectedWorkspaceEmail
+                    ? language === 'bn'
+                      ? `লিংকড অ্যাকাউন্ট: ${connectedWorkspaceEmail}। নিচের সেভ বাটনে ক্লিক করলেই অটো-যাচাই হয়ে সেভ হবে — মূল অ্যাপ থেকে সাইন-আউট হবে না।`
+                      : `Linked: ${connectedWorkspaceEmail}. Click any Save button below to auto-verify & sync without signing out.`
                     : language === 'bn'
-                    ? 'আপনার প্রতিটি দোকানের ডাটা গুগল শিটে সেভ করতে নিচের "Sign in with Google" বাটনে ক্লিক করে অনুমতি দিন।'
-                    : 'Sign in with Google to allow creating and updating spreadsheets in your Drive.'}
+                    ? 'আপনার প্রতিটি দোকানের ডাটা গুগল শিটে সেভ করতে "Sign in with Google" বাটনে ক্লিক করুন (এতে আপনার মূল অ্যাপ লগইন সাইন-আউট হবে না)।'
+                    : 'Sign in with Google to create and update spreadsheets in your Drive (your main app session stays signed in).'}
                 </p>
               </div>
             </div>
 
-            {/* Official Google Sign-In Button styling */}
-            <button
-              type="button"
-              onClick={handleConnectGoogle}
-              disabled={connectingGoogle || syncing}
-              className="shrink-0 inline-flex items-center justify-center gap-2.5 px-4 py-2 bg-white hover:bg-slate-50 active:bg-slate-100 text-[#1f1f1f] font-medium text-xs rounded-full border border-[#747775] shadow-xs transition cursor-pointer disabled:opacity-60"
-              style={{ fontFamily: "'Roboto', sans-serif" }}
-            >
-              {connectingGoogle ? (
-                <span className="w-4 h-4 border-2 border-blue-600 border-t-transparent rounded-full animate-spin" />
-              ) : (
-                <svg className="w-4 h-4 shrink-0" viewBox="0 0 48 48">
-                  <path
-                    fill="#EA4335"
-                    d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
-                  />
-                  <path
-                    fill="#4285F4"
-                    d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
-                  />
-                  <path
-                    fill="#FBBC05"
-                    d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
-                  />
-                  <path
-                    fill="#34A853"
-                    d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
-                  />
-                </svg>
+            <div className="flex items-center gap-2 shrink-0 flex-wrap">
+              {/* Official Google Sign-In / Reconnect Button styling */}
+              <button
+                type="button"
+                onClick={() => handleConnectGoogle(!hasWorkspaceToken && !connectedWorkspaceEmail)}
+                disabled={connectingGoogle || syncing || preparingConfirm}
+                className="shrink-0 inline-flex items-center justify-center gap-2 px-3.5 py-2 bg-white hover:bg-slate-50 active:bg-slate-100 text-[#1f1f1f] font-medium text-xs rounded-full border border-[#747775] shadow-xs transition cursor-pointer disabled:opacity-60 whitespace-nowrap"
+                style={{ fontFamily: "'Roboto', sans-serif" }}
+              >
+                {connectingGoogle ? (
+                  <span className="w-4 h-4 border-2 border-blue-600 border-t-transparent rounded-full animate-spin" />
+                ) : (
+                  <svg className="w-4 h-4 shrink-0" viewBox="0 0 48 48">
+                    <path
+                      fill="#EA4335"
+                      d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
+                    />
+                    <path
+                      fill="#4285F4"
+                      d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
+                    />
+                    <path
+                      fill="#FBBC05"
+                      d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
+                    />
+                    <path
+                      fill="#34A853"
+                      d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
+                    />
+                  </svg>
+                )}
+                <span>
+                  {hasWorkspaceToken
+                    ? language === 'bn'
+                      ? 'সচল আছে ✓'
+                      : 'Connected ✓'
+                    : connectedWorkspaceEmail
+                    ? language === 'bn'
+                      ? 'কানেক্ট করুন'
+                      : 'Connect Now'
+                    : 'Sign in with Google'}
+                </span>
+              </button>
+
+              {(hasWorkspaceToken || connectedWorkspaceEmail) && (
+                <button
+                  type="button"
+                  onClick={() => handleConnectGoogle(true)}
+                  disabled={connectingGoogle || syncing || preparingConfirm}
+                  className="px-2.5 py-2 bg-white/80 hover:bg-white text-slate-700 border border-slate-300 rounded-full text-[11px] font-semibold transition cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+                  title="অন্য গুগল একাউন্ট নির্বাচন করুন"
+                >
+                  {language === 'bn' ? 'অ্যাকাউন্ট বদলান' : 'Switch'}
+                </button>
               )}
-              <span>
-                {hasWorkspaceToken
-                  ? language === 'bn'
-                    ? 'পুনরায় কানেক্ট / পরিবর্তন'
-                    : 'Reconnect Google'
-                  : 'Sign in with Google'}
-              </span>
-            </button>
+            </div>
           </div>
 
           {/* What gets saved inside each shop's spreadsheet */}
@@ -388,9 +467,9 @@ export const GoogleSheetsSyncModal: React.FC<GoogleSheetsSyncModalProps> = ({
               </div>
               <button
                 type="button"
-                disabled={!hasWorkspaceToken || preparingConfirm || syncing}
+                disabled={preparingConfirm || syncing || connectingGoogle}
                 onClick={() => handlePrepareSync(shopList, 'all')}
-                className="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 active:scale-95 text-white rounded-xl font-bold text-xs shadow-sm disabled:opacity-50 flex items-center justify-center gap-2 transition cursor-pointer shrink-0"
+                className="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 active:scale-95 text-white rounded-xl font-bold text-xs shadow-sm disabled:opacity-50 flex items-center justify-center gap-2 transition cursor-pointer shrink-0 whitespace-nowrap"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${preparingConfirm ? 'animate-spin' : ''}`} />
                 <span>
@@ -489,9 +568,9 @@ export const GoogleSheetsSyncModal: React.FC<GoogleSheetsSyncModalProps> = ({
                   <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-100">
                     <button
                       type="button"
-                      disabled={!hasWorkspaceToken || preparingConfirm || syncing}
+                      disabled={preparingConfirm || syncing || connectingGoogle}
                       onClick={() => handlePrepareSync([shop], 'single')}
-                      className="flex-1 min-w-[150px] py-2 px-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 disabled:opacity-50 transition cursor-pointer"
+                      className="flex-1 min-w-[150px] py-2 px-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 disabled:opacity-50 transition cursor-pointer whitespace-nowrap"
                     >
                       <FileSpreadsheet className="w-3.5 h-3.5" />
                       <span>

@@ -348,7 +348,7 @@ export const SalesHistoryView: React.FC = () => {
     if (!confirmDelete) return;
 
     try {
-      await deleteSale(targetId, sale.id, sale.productId, sale.qty);
+      await deleteSale(targetId, sale.id, sale.productId, sale.qty, sale.color);
       showToast(
         language === 'bn'
           ? 'বিক্রি মুছে ফেলা হয়েছে এবং স্টক ফেরত এসেছে'

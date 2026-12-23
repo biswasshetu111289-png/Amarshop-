@@ -38,6 +38,11 @@ import {
 } from 'lucide-react';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
 import { normalizeBarcode, playScanBeep } from '../utils/barcode';
+import {
+  getProductColorVariants,
+  getColorVariantQty,
+  getProductColorNames,
+} from '../utils/colorVariants';
 
 interface CartItem {
   tempId: string;
@@ -282,12 +287,14 @@ export const SaleEntryView: React.FC<{ onSuccessNavigate?: () => void }> = ({
   useEffect(() => {
     if (currentProduct) {
       setPrice(String(currentProduct.sellPrice));
-      const pColors = currentProduct.colors && currentProduct.colors.length > 0
-        ? currentProduct.colors
-        : currentProduct.color
-        ? currentProduct.color.split(',').map((c) => c.trim()).filter(Boolean)
-        : [];
-      setSaleColor(pColors[0] || currentProduct.color || '');
+      const variants = getProductColorVariants(currentProduct);
+      if (variants.length > 0) {
+        const firstInStock = variants.find((v) => (Number(v.qty) || 0) > 0);
+        setSaleColor(firstInStock ? firstInStock.color : variants[0].color);
+      } else {
+        const pColors = getProductColorNames(currentProduct);
+        setSaleColor(pColors[0] || currentProduct.color || '');
+      }
     } else {
       setSaleColor('');
     }
@@ -337,6 +344,18 @@ export const SaleEntryView: React.FC<{ onSuccessNavigate?: () => void }> = ({
       .filter((item) => item.productId === productId)
       .reduce((sum, item) => sum + item.qty, 0);
 
+  const getUsedQtyInCartForColor = (productId: string, color: string) => {
+    const key = color.trim().toLowerCase();
+    if (!key) return 0;
+    return cartItems
+      .filter(
+        (item) =>
+          item.productId === productId &&
+          item.color.trim().toLowerCase() === key
+      )
+      .reduce((sum, item) => sum + item.qty, 0);
+  };
+
   // Add 1 unit directly to cart by scanned barcode (supports both camera & USB/Bluetooth scanner)
   const handleBarcodeMatch = (rawCode: string) => {
     const clean = normalizeBarcode(rawCode);
@@ -372,13 +391,36 @@ export const SaleEntryView: React.FC<{ onSuccessNavigate?: () => void }> = ({
     }
 
     const addQty = Math.min(1, remaining);
-    const pColors =
-      matched.colors && matched.colors.length > 0
-        ? matched.colors
-        : matched.color
-        ? matched.color.split(',').map((c) => c.trim()).filter(Boolean)
-        : [];
-    const defaultColor = pColors[0] || matched.color || '';
+    const variants = getProductColorVariants(matched);
+    let defaultColor = '';
+    let maxForColor: number = matched.qty;
+
+    if (variants.length > 0) {
+      const availableVariant = variants.find((v) => {
+        const usedForColor = cartItems
+          .filter(
+            (item) =>
+              item.productId === matched.id &&
+              item.color.trim().toLowerCase() === v.color.trim().toLowerCase()
+          )
+          .reduce((sum, item) => sum + item.qty, 0);
+        return (Number(v.qty) || 0) - usedForColor > 0;
+      });
+      if (!availableVariant) {
+        showToast(
+          language === 'bn'
+            ? `"${matched.name}" এর সব কালারের স্টক শেষ বা সম্পূর্ণ কার্টে যোগ হয়েছে!`
+            : `All color stock for "${matched.name}" is depleted or already in cart!`,
+          'error'
+        );
+        return;
+      }
+      defaultColor = availableVariant.color;
+      maxForColor = Number(availableVariant.qty) || 0;
+    } else {
+      const pColors = getProductColorNames(matched);
+      defaultColor = pColors[0] || matched.color || '';
+    }
     const unitPrice = Number(matched.sellPrice) || 0;
 
     setCartItems((prev) => {
@@ -386,12 +428,12 @@ export const SaleEntryView: React.FC<{ onSuccessNavigate?: () => void }> = ({
         (item) =>
           item.productId === matched.id &&
           item.price === unitPrice &&
-          item.color === defaultColor
+          item.color.trim().toLowerCase() === defaultColor.trim().toLowerCase()
       );
       if (existingIdx >= 0) {
         const next = [...prev];
         const updatedQty = next[existingIdx].qty + addQty;
-        if (updatedQty > matched.qty) {
+        if (updatedQty > maxForColor || updatedQty > matched.qty) {
           return prev;
         }
         const updatedSubtotal = Math.round(updatedQty * unitPrice * 100) / 100;
@@ -433,8 +475,8 @@ export const SaleEntryView: React.FC<{ onSuccessNavigate?: () => void }> = ({
     playScanBeep();
     showToast(
       language === 'bn'
-        ? `✓ "${matched.name}" কার্টে যোগ হয়েছে (${formatCurrency(unitPrice, language)})`
-        : `✓ "${matched.name}" added to cart`,
+        ? `✓ "${matched.name}"${variants.length > 0 && defaultColor ? ` (${defaultColor})` : ''} কার্টে যোগ হয়েছে (${formatCurrency(unitPrice, language)})`
+        : `✓ "${matched.name}"${variants.length > 0 && defaultColor ? ` (${defaultColor})` : ''} added to cart`,
       'success'
     );
   };
@@ -482,6 +524,21 @@ export const SaleEntryView: React.FC<{ onSuccessNavigate?: () => void }> = ({
       return;
     }
 
+    const chosenColor = saleColor.trim() || currentProduct.color || '';
+    const variantQty = getColorVariantQty(currentProduct, chosenColor);
+    if (variantQty !== undefined) {
+      const remainingColorQty = variantQty - getUsedQtyInCartForColor(currentProduct.id, chosenColor);
+      if (saleQty > remainingColorQty) {
+        showToast(
+          language === 'bn'
+            ? `"${chosenColor}" কালারের পর্যাপ্ত স্টক নেই! বাকি আছে মাত্র ${formatQty(Math.max(0, remainingColorQty), currentProduct.unit, language)}`
+            : `Insufficient stock for "${chosenColor}"! Remaining: ${formatQty(Math.max(0, remainingColorQty), currentProduct.unit, language)}`,
+          'error'
+        );
+        return;
+      }
+    }
+
     if (isNaN(salePrice) || salePrice < 0) {
       showToast(
         language === 'bn' ? 'সঠিক বিক্রয় মূল্য দিন' : 'Enter a valid selling price',
@@ -490,7 +547,6 @@ export const SaleEntryView: React.FC<{ onSuccessNavigate?: () => void }> = ({
       return;
     }
 
-    const chosenColor = saleColor.trim() || currentProduct.color || '';
     const lineSubtotal = Math.round(saleQty * salePrice * 100) / 100;
     const rawDiscVal = parseFloat(itemDiscountValue) || 0;
     const lineDiscount = computeDiscountAmount(lineSubtotal, itemDiscountType, rawDiscVal);
@@ -611,6 +667,22 @@ export const SaleEntryView: React.FC<{ onSuccessNavigate?: () => void }> = ({
           'error'
         );
         return;
+      }
+
+      const chosenDraftColor = saleColor.trim() || currentProduct.color || '';
+      const draftVariantQty = getColorVariantQty(currentProduct, chosenDraftColor);
+      if (draftVariantQty !== undefined) {
+        const remainingColorQty =
+          draftVariantQty - getUsedQtyInCartForColor(currentProduct.id, chosenDraftColor);
+        if (saleQty > remainingColorQty) {
+          showToast(
+            language === 'bn'
+              ? `"${chosenDraftColor}" কালারের পর্যাপ্ত স্টক নেই! বাকি আছে মাত্র ${formatQty(Math.max(0, remainingColorQty), currentProduct.unit, language)}`
+              : `Insufficient stock for "${chosenDraftColor}"! Remaining: ${formatQty(Math.max(0, remainingColorQty), currentProduct.unit, language)}`,
+            'error'
+          );
+          return;
+        }
       }
 
       if (isNaN(salePrice) || salePrice < 0) {
@@ -1126,13 +1198,18 @@ export const SaleEntryView: React.FC<{ onSuccessNavigate?: () => void }> = ({
                 </div>
                 {/* Selectable Color Variant Chips if product has colors */}
                 {(() => {
-                  const pColors =
-                    currentProduct.colors && currentProduct.colors.length > 0
-                      ? currentProduct.colors
-                      : currentProduct.color
-                      ? currentProduct.color.split(',').map((c) => c.trim()).filter(Boolean)
-                      : [];
+                  const variants = getProductColorVariants(currentProduct);
+                  const pColors = getProductColorNames(currentProduct);
                   if (pColors.length === 0) return null;
+                  const hasTrackedVariants = variants.length > 0;
+                  const selectedVariantRemaining =
+                    hasTrackedVariants && saleColor
+                      ? Math.max(
+                          0,
+                          (getColorVariantQty(currentProduct, saleColor) ?? 0) -
+                            getUsedQtyInCartForColor(currentProduct.id, saleColor)
+                        )
+                      : undefined;
                   return (
                     <div className="w-full pt-1.5 border-t border-blue-200/60 mt-1">
                       <div className="flex items-center justify-between mb-1">
@@ -1141,26 +1218,61 @@ export const SaleEntryView: React.FC<{ onSuccessNavigate?: () => void }> = ({
                           <span>{language === 'bn' ? 'বিক্রির কালার বেছে নিন:' : 'Select Sold Color:'}</span>
                         </span>
                         {saleColor && (
-                          <span className="text-[10px] text-purple-700 font-semibold bg-purple-100 px-1.5 py-0.2 rounded">
+                          <span className="text-[10px] text-purple-700 font-semibold bg-purple-100 px-1.5 py-0.5 rounded tabular-nums">
                             {saleColor}
+                            {selectedVariantRemaining !== undefined
+                              ? ` (${formatNumber(selectedVariantRemaining, language)} ${formatUnit(currentProduct.unit, language)})`
+                              : ''}
                           </span>
                         )}
                       </div>
                       <div className="flex flex-wrap gap-1.5">
-                        {pColors.map((c) => (
-                          <button
-                            key={c}
-                            type="button"
-                            onClick={() => setSaleColor(c)}
-                            className={`px-2 py-0.5 rounded-lg text-xs font-semibold transition border ${
-                              saleColor === c
-                                ? 'bg-purple-600 text-white border-purple-600 shadow-xs font-bold'
-                                : 'bg-white text-slate-700 border-slate-200 hover:bg-purple-50'
-                            }`}
-                          >
-                            {c}
-                          </button>
-                        ))}
+                        {pColors.map((c) => {
+                          const trackedQty = hasTrackedVariants
+                            ? getColorVariantQty(currentProduct, c)
+                            : undefined;
+                          const remainingColorQty =
+                            trackedQty !== undefined
+                              ? Math.max(0, trackedQty - getUsedQtyInCartForColor(currentProduct.id, c))
+                              : undefined;
+                          const isOutOfStock = remainingColorQty !== undefined && remainingColorQty <= 0;
+                          const isSelected = saleColor.trim().toLowerCase() === c.trim().toLowerCase();
+                          return (
+                            <button
+                              key={c}
+                              type="button"
+                              onClick={() => setSaleColor(c)}
+                              className={`px-2 py-0.5 rounded-lg text-xs font-semibold transition border flex items-center gap-1 tabular-nums cursor-pointer ${
+                                isSelected
+                                  ? isOutOfStock
+                                    ? 'bg-rose-600 text-white border-rose-600 shadow-xs font-bold'
+                                    : 'bg-purple-600 text-white border-purple-600 shadow-xs font-bold'
+                                  : isOutOfStock
+                                  ? 'bg-rose-50 text-rose-400 border-rose-200 border-dashed line-through hover:bg-rose-100'
+                                  : 'bg-white text-slate-700 border-slate-200 hover:bg-purple-50'
+                              }`}
+                            >
+                              <span>{c}</span>
+                              {remainingColorQty !== undefined && (
+                                <span
+                                  className={`text-[10px] px-1 rounded ${
+                                    isSelected
+                                      ? 'bg-white/20 text-white'
+                                      : isOutOfStock
+                                      ? 'bg-rose-100 text-rose-600 no-underline'
+                                      : 'bg-purple-50 text-purple-700'
+                                  }`}
+                                >
+                                  {isOutOfStock
+                                    ? language === 'bn'
+                                      ? 'শেষ'
+                                      : '0'
+                                    : formatNumber(remainingColorQty, language)}
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
                       </div>
                     </div>
                   );
