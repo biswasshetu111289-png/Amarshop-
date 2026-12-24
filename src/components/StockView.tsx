@@ -642,11 +642,12 @@ export const StockView: React.FC<StockViewProps> = ({ initialFilter = 'available
     }
   };
 
-  // CSV Drag and drop / file read
+  // CSV / Excel XML Drag and drop / file read
   const handleCSVFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     processCSVFile(file);
+    e.target.value = '';
   };
 
   const processCSVFile = (file: File) => {
@@ -654,12 +655,28 @@ export const StockView: React.FC<StockViewProps> = ({ initialFilter = 'available
     const reader = new FileReader();
     reader.onload = (event) => {
       const content = event.target?.result as string;
-      if (!content) return;
+      if (!content) {
+        setCsvPreview([]);
+        setCsvErrors(['ফাইলটি পড়া যায়নি বা ফাঁকা রয়েছে।']);
+        showToast('ফাইলটি পড়া যায়নি বা ফাঁকা রয়েছে।', 'error');
+        return;
+      }
       const { rows, errors } = parseProductCSV(content);
       setCsvPreview(rows);
       setCsvErrors(errors);
+      if (rows.length > 0) {
+        const totalUnits = rows.reduce((sum, r) => sum + (Number(r.qty) || 0), 0);
+        showToast(
+          language === 'bn'
+            ? `${toBengaliNumber(rows.length)}টি পণ্য (মোট ${toBengaliNumber(totalUnits)}টি) পাওয়া গেছে — নিচে দেখে ইমপোর্ট করুন!`
+            : `Found ${rows.length} product(s) (${totalUnits} total units) — click Import!`,
+          'success'
+        );
+      } else if (errors.length > 0) {
+        showToast(errors[0], 'error');
+      }
     };
-    reader.readAsText(file);
+    reader.readAsText(file, 'utf-8');
   };
 
   const handleConfirmCSVImport = async () => {
@@ -872,10 +889,10 @@ export const StockView: React.FC<StockViewProps> = ({ initialFilter = 'available
             <button
               onClick={() => setShowCSVModal(true)}
               className="p-2 sm:px-3 sm:py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition border border-slate-200"
-              title={language === 'bn' ? 'CSV ফাইল আপলোড করুন' : 'Upload CSV file'}
+              title={language === 'bn' ? 'Excel (.xml / .xls) বা CSV ফাইল আপলোড করুন' : 'Upload Excel (.xml / .xls) or CSV file'}
             >
               <FileSpreadsheet className="w-4 h-4 text-emerald-600" />
-              <span className="hidden sm:inline">{language === 'bn' ? 'CSV ইমপোর্ট' : 'CSV Import'}</span>
+              <span className="hidden sm:inline">{language === 'bn' ? 'Excel / CSV ইমপোর্ট' : 'Excel / CSV'}</span>
             </button>
 
             <button
@@ -2280,12 +2297,12 @@ export const StockView: React.FC<StockViewProps> = ({ initialFilter = 'available
                 </div>
                 <div>
                   <h3 className="font-bold text-slate-800 text-base">
-                    {language === 'bn' ? 'CSV ফাইল ইমপোর্ট' : 'Import CSV File'}
+                    {language === 'bn' ? 'Excel / XML / CSV ইমপোর্ট' : 'Import Excel / XML / CSV'}
                   </h3>
                   <p className="text-xs text-slate-500">
                     {language === 'bn'
-                      ? 'Google Sheets বা Excel থেকে পণ্য আপলোড'
-                      : 'Upload products from Google Sheets or Excel'}
+                      ? 'Excel (.xml / .xls) বা CSV থেকে একসাথে পণ্য আপলোড'
+                      : 'Upload products from Excel (.xml / .xls) or CSV'}
                   </p>
                 </div>
               </div>
@@ -2324,8 +2341,8 @@ export const StockView: React.FC<StockViewProps> = ({ initialFilter = 'available
                   <p className="text-indigo-900">
                     <strong>{language === 'bn' ? 'পদ্ধতি ২ (আলাদা সারিতে):' : 'Option 2 (Separate rows):'}</strong>{' '}
                     {language === 'bn'
-                      ? 'একই পণ্যের নাম দিয়ে আলাদা সারিতে color ও qty লিখুন (যেমন: লেডিস ব্যাগ | 2 | কালো, লেডিস ব্যাগ | 3 | লাল) — অ্যাপ অটো মার্জ করে ১টি প্রোডাক্টে রাখবে!'
-                      : 'Repeat the same product name with each color & qty per row — auto-merged into one product!'}
+                      ? 'একই পণ্যের নাম দিয়ে আলাদা সারিতে color ও qty লিখুন (যেমন: লেডিস ব্যাগ | 2 | কালো, লেডিস ব্যাগ | 3 | লাল) — অ্যাপ অটো মার্জ করে ১টি প্রোডাক্টে রাখবে! (একই নামে আলাদা দাম হলে আলাদা প্রোডাক্ট হিসেবে সংরক্ষিত হবে।)'
+                      : 'Repeat the same product name with each color & qty per row — auto-merged into one product! (Different price tiers stay separate automatically.)'}
                   </p>
                 </div>
 
@@ -2351,18 +2368,28 @@ export const StockView: React.FC<StockViewProps> = ({ initialFilter = 'available
 
               <div
                 onClick={() => fileInputRef.current?.click()}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  const file = e.dataTransfer.files?.[0];
+                  if (file) processCSVFile(file);
+                }}
                 className="p-6 border-2 border-dashed border-blue-300 hover:border-blue-500 bg-blue-50/50 hover:bg-blue-50 rounded-2xl text-center cursor-pointer transition"
               >
                 <Upload className="w-8 h-8 text-blue-500 mx-auto mb-2" />
                 <p className="font-bold text-slate-800">
                   {language === 'bn'
-                    ? 'CSV ফাইল সিলেক্ট করুন বা ড্র্যাগ করুন'
-                    : 'Select or drag CSV file'}
+                    ? 'ফাইল সিলেক্ট করুন বা এখানে ড্র্যাগ করুন'
+                    : 'Select or drag your file here'}
                 </p>
                 <p className="text-[11px] text-slate-500 mt-1">
                   {language === 'bn'
-                    ? 'Excel-এ ফাইলটি "CSV UTF-8 (.csv)" ফরমেটে সেভ করে এখানে আপলোড করুন'
-                    : 'Save your Excel sheet as "CSV UTF-8 (.csv)" and upload here'}
+                    ? 'সরাসরি Excel XML (.xml / .xls) অথবা CSV (.csv) ফাইল আপলোড করুন'
+                    : 'Upload Excel XML (.xml / .xls) or CSV (.csv) directly'}
                 </p>
                 {csvFileName && (
                   <div className="mt-2 text-xs font-semibold text-emerald-700 bg-emerald-100 px-3 py-1 rounded-full inline-block">
@@ -2372,7 +2399,7 @@ export const StockView: React.FC<StockViewProps> = ({ initialFilter = 'available
                 <input
                   ref={fileInputRef}
                   type="file"
-                  accept=".csv"
+                  accept=".csv,.xml,.xls,text/csv,text/xml,application/xml,application/vnd.ms-excel"
                   onChange={handleCSVFileChange}
                   className="hidden"
                 />
@@ -2392,12 +2419,16 @@ export const StockView: React.FC<StockViewProps> = ({ initialFilter = 'available
 
               {csvPreview.length > 0 && (
                 <div>
-                  <h4 className="font-bold text-slate-800 mb-2">
+                  <h4 className="font-bold text-slate-800 mb-2 tabular-nums">
                     {language === 'bn'
-                      ? `প্রিভিউ (${toBengaliNumber(csvPreview.length)} টি পণ্য পাওয়া গেছে)`
-                      : `Preview (${csvPreview.length} products found)`}
+                      ? `প্রিভিউ (${toBengaliNumber(csvPreview.length)} টি পণ্য • মোট স্টক ${toBengaliNumber(
+                          Math.round(csvPreview.reduce((s, r) => s + (Number(r.qty) || 0), 0) * 100) / 100
+                        )})`
+                      : `Preview (${csvPreview.length} products • Total Stock ${
+                          Math.round(csvPreview.reduce((s, r) => s + (Number(r.qty) || 0), 0) * 100) / 100
+                        })`}
                   </h4>
-                  <div className="max-h-56 overflow-y-auto border border-slate-200 rounded-xl">
+                  <div className="max-h-60 overflow-y-auto border border-slate-200 rounded-xl">
                     <table className="w-full text-left text-[11px]">
                       <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 sticky top-0">
                         <tr>
@@ -2408,7 +2439,7 @@ export const StockView: React.FC<StockViewProps> = ({ initialFilter = 'available
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {csvPreview.slice(0, 25).map((row, idx) => (
+                        {csvPreview.map((row, idx) => (
                           <tr key={idx}>
                             <td className="py-1.5 px-2.5">
                               <div className="font-semibold text-slate-900">{row.name}</div>

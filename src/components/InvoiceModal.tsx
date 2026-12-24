@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Sale } from '../types';
 import {
@@ -14,11 +14,25 @@ import {
 import { useToast } from '../context/ToastContext';
 import { useLanguage } from '../context/LanguageContext';
 import {
-  ArrowRight,
+  canShareFiles,
+  copyImageBlobToClipboard,
+  downloadBlob,
+  generateReceiptImageBlob,
+  generateReceiptPdfBlob,
+  normalizeWhatsAppPhone,
+  openWhatsAppChat,
+  sanitizeFileName,
+} from '../utils/receiptExport';
+import {
   Calendar,
   Check,
   Copy,
+  Download,
+  FileDown,
   FileText,
+  Image as ImageIcon,
+  Loader2,
+  MessageSquare,
   Printer,
   Receipt,
   Share2,
@@ -75,6 +89,10 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
   const [copied, setCopied] = useState(false);
   const [printMode, setPrintMode] = useState<'official' | 'thermal'>('official');
   const [posPaperWidth, setPosPaperWidth] = useState<'80mm' | '58mm'>('80mm');
+  const [exportingType, setExportingType] = useState<
+    'wa-image' | 'wa-pdf' | 'dl-image' | 'dl-pdf' | null
+  >(null);
+  const exportRef = useRef<HTMLDivElement>(null);
   const [receiptNote, setReceiptNote] = useState(() => {
     const existingNote =
       items.find((s) => s.collectionNotes?.trim() || s.notes?.trim())?.collectionNotes ||
@@ -281,9 +299,34 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
     return lines.join('\n');
   };
 
-  // Send WhatsApp Invoice (uses anchor click instead of window.open)
+  const buildFileName = (ext: 'png' | 'pdf') => {
+    const prefix = isDueStatement ? 'due-receipt' : 'money-receipt';
+    const customerPart =
+      customerName && customerName !== 'সাধারণ ক্রেতা' && customerName !== 'Walk-in Customer'
+        ? `-${sanitizeFileName(customerName).slice(0, 24)}`
+        : '';
+    return `${prefix}-${sanitizeFileName(receiptNo)}${customerPart}.${ext}`;
+  };
+
+  const buildShortShareCaption = () => {
+    if (isDueStatement) {
+      return language === 'bn'
+        ? `${shopName} — বকেয়া বিল স্টেটমেন্ট (#${receiptNo})\nমোট বকেয়া: ৳ ${totalDue.toLocaleString('en-US')}\nধন্যবাদ!`
+        : `${shopName} — Due Statement (#${receiptNo})\nTotal Due: ৳ ${totalDue.toLocaleString('en-US')}`;
+    }
+    return language === 'bn'
+      ? `${shopName} — মানি রিসিট (#${receiptNo})\nমোট বিল: ৳ ${grandTotal.toLocaleString('en-US')}${totalDue > 0 ? ` | বকেয়া: ৳ ${totalDue.toLocaleString('en-US')}` : ' (পরিশোধিত)'}\nধন্যবাদ!`
+      : `${shopName} — Money Receipt (#${receiptNo})\nTotal: ৳ ${grandTotal.toLocaleString('en-US')}${totalDue > 0 ? ` | Due: ৳ ${totalDue.toLocaleString('en-US')}` : ' (Paid)'}`;
+  };
+
+  const getExportOptions = () => ({
+    format: printMode,
+    posPaperWidth,
+  });
+
+  // Send WhatsApp as Text (existing feature preserved)
   const handleSendWhatsApp = () => {
-    let cleanPhone = whatsappPhone.replace(/[^0-9]/g, '');
+    const cleanPhone = normalizeWhatsAppPhone(whatsappPhone);
     if (!cleanPhone) {
       showToast(
         language === 'bn'
@@ -294,23 +337,184 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
       return;
     }
 
-    if (cleanPhone.startsWith('01') && cleanPhone.length === 11) {
-      cleanPhone = `88${cleanPhone}`;
-    }
-
-    const text = encodeURIComponent(generateReceiptText());
-    const waUrl = `https://wa.me/${cleanPhone}?text=${text}`;
-    const link = document.createElement('a');
-    link.href = waUrl;
-    link.target = '_blank';
-    link.rel = 'noopener noreferrer';
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+    openWhatsAppChat(cleanPhone, generateReceiptText());
     showToast(
-      language === 'bn' ? 'হোয়াটসঅ্যাপে মানি রিসিট পাঠানো হচ্ছে' : 'Opening WhatsApp...',
+      language === 'bn' ? 'হোয়াটসঅ্যাপে টেক্সট রিসিট খোলা হচ্ছে' : 'Opening WhatsApp...',
       'success'
     );
+  };
+
+  // Share Receipt as PNG Image on WhatsApp (native file share on mobile; copy + download + WA chat on desktop)
+  const handleShareWhatsAppImage = async () => {
+    const node = exportRef.current;
+    if (!node || exportingType) return;
+
+    setExportingType('wa-image');
+    try {
+      const blob = await generateReceiptImageBlob(node, getExportOptions());
+      const fileName = buildFileName('png');
+      const file = new File([blob], fileName, { type: 'image/png' });
+      const caption = buildShortShareCaption();
+
+      if (canShareFiles([file])) {
+        try {
+          await navigator.share({
+            files: [file],
+            title: isDueStatement ? 'বকেয়া মানি রিসিট' : 'মানি রিসিট',
+            text: caption,
+          });
+          showToast(
+            language === 'bn'
+              ? 'ছবিটি শেয়ার করার জন্য প্রস্তুত!'
+              : 'Receipt image ready to share!',
+            'success'
+          );
+          return;
+        } catch (shareErr: any) {
+          if (shareErr?.name === 'AbortError') return;
+        }
+      }
+
+      // Desktop / fallback: copy image to clipboard + auto-download PNG + open WhatsApp chat
+      const copiedImage = await copyImageBlobToClipboard(blob);
+      downloadBlob(blob, fileName);
+
+      const cleanPhone = normalizeWhatsAppPhone(whatsappPhone);
+      if (cleanPhone) {
+        openWhatsAppChat(cleanPhone, caption);
+      } else {
+        openWhatsAppChat(undefined, caption);
+      }
+
+      showToast(
+        language === 'bn'
+          ? copiedImage
+            ? 'ছবি ডাউনলোড ও কপি হয়েছে! হোয়াটসঅ্যাপে Ctrl+V চাপুন অথবা ফাইলটি সংযুক্ত করুন।'
+            : 'ছবিটি ডাউনলোড হয়েছে! হোয়াটসঅ্যাপে অ্যাটাচ করে পাঠিয়ে দিন।'
+          : copiedImage
+          ? 'Image downloaded & copied! Press Ctrl+V in WhatsApp to send.'
+          : 'Image downloaded! Attach it in WhatsApp to send.',
+        'success'
+      );
+    } catch (err) {
+      console.error('Receipt image export failed:', err);
+      showToast(
+        language === 'bn'
+          ? 'রিসিটের ছবি তৈরি করতে সমস্যা হয়েছে। আবার চেষ্টা করুন।'
+          : 'Failed to generate receipt image.',
+        'error'
+      );
+    } finally {
+      setExportingType(null);
+    }
+  };
+
+  // Share Receipt as PDF on WhatsApp (native file share on mobile; download PDF + WA chat on desktop)
+  const handleShareWhatsAppPdf = async () => {
+    const node = exportRef.current;
+    if (!node || exportingType) return;
+
+    setExportingType('wa-pdf');
+    try {
+      const blob = await generateReceiptPdfBlob(node, getExportOptions());
+      const fileName = buildFileName('pdf');
+      const file = new File([blob], fileName, { type: 'application/pdf' });
+      const caption = buildShortShareCaption();
+
+      if (canShareFiles([file])) {
+        try {
+          await navigator.share({
+            files: [file],
+            title: isDueStatement ? 'বকেয়া মানি রিসিট PDF' : 'মানি রিসিট PDF',
+            text: caption,
+          });
+          showToast(
+            language === 'bn'
+              ? 'PDF ফাইলটি শেয়ার করার জন্য প্রস্তুত!'
+              : 'Receipt PDF ready to share!',
+            'success'
+          );
+          return;
+        } catch (shareErr: any) {
+          if (shareErr?.name === 'AbortError') return;
+        }
+      }
+
+      // Desktop / fallback: auto-download PDF + open WhatsApp chat
+      downloadBlob(blob, fileName);
+
+      const cleanPhone = normalizeWhatsAppPhone(whatsappPhone);
+      if (cleanPhone) {
+        openWhatsAppChat(cleanPhone, caption);
+      } else {
+        openWhatsAppChat(undefined, caption);
+      }
+
+      showToast(
+        language === 'bn'
+          ? 'PDF ডাউনলোড হয়েছে! হোয়াটসঅ্যাপ চ্যাটে ডাউনলোড করা PDF টি অ্যাটাচ করে পাঠিয়ে দিন।'
+          : 'PDF downloaded! Attach the downloaded PDF in WhatsApp.',
+        'success'
+      );
+    } catch (err) {
+      console.error('Receipt PDF export failed:', err);
+      showToast(
+        language === 'bn'
+          ? 'রিসিটের PDF তৈরি করতে সমস্যা হয়েছে। আবার চেষ্টা করুন।'
+          : 'Failed to generate receipt PDF.',
+        'error'
+      );
+    } finally {
+      setExportingType(null);
+    }
+  };
+
+  // Direct PNG download
+  const handleDownloadImage = async () => {
+    const node = exportRef.current;
+    if (!node || exportingType) return;
+
+    setExportingType('dl-image');
+    try {
+      const blob = await generateReceiptImageBlob(node, getExportOptions());
+      downloadBlob(blob, buildFileName('png'));
+      showToast(
+        language === 'bn' ? 'মানি রিসিটের ছবি (PNG) ডাউনলোড হয়েছে!' : 'Receipt image downloaded!',
+        'success'
+      );
+    } catch (err) {
+      console.error('Receipt image download failed:', err);
+      showToast(
+        language === 'bn' ? 'ছবি ডাউনলোড করতে সমস্যা হয়েছে' : 'Failed to download image',
+        'error'
+      );
+    } finally {
+      setExportingType(null);
+    }
+  };
+
+  // Direct PDF download
+  const handleDownloadPdf = async () => {
+    const node = exportRef.current;
+    if (!node || exportingType) return;
+
+    setExportingType('dl-pdf');
+    try {
+      const blob = await generateReceiptPdfBlob(node, getExportOptions());
+      downloadBlob(blob, buildFileName('pdf'));
+      showToast(
+        language === 'bn' ? 'মানি রিসিটের PDF ডাউনলোড হয়েছে!' : 'Receipt PDF downloaded!',
+        'success'
+      );
+    } catch (err) {
+      console.error('Receipt PDF download failed:', err);
+      showToast(
+        language === 'bn' ? 'PDF ডাউনলোড করতে সমস্যা হয়েছে' : 'Failed to download PDF',
+        'error'
+      );
+    } finally {
+      setExportingType(null);
+    }
   };
 
   const handleCopyText = async () => {
@@ -1130,10 +1334,10 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
             </div>
 
             {/* WhatsApp Share Box (No-print) */}
-            <div className="no-print bg-emerald-50/80 border border-emerald-200 p-3 rounded-2xl space-y-2">
-              <div className="flex items-center justify-between">
+            <div className="no-print bg-emerald-50/80 border border-emerald-200 p-3 rounded-2xl space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-bold text-emerald-900 flex items-center gap-1.5">
-                  <Share2 className="w-3.5 h-3.5 text-emerald-600" />
+                  <Share2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
                   <span>
                     {isDueStatement
                       ? language === 'bn'
@@ -1144,64 +1348,135 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                       : 'Send Money Receipt via WhatsApp'}
                   </span>
                 </span>
-                <span className="text-[10px] text-emerald-700 font-semibold">
+                <span className="text-[10px] text-emerald-700 font-semibold whitespace-nowrap shrink-0">
                   {isDueStatement
                     ? language === 'bn'
-                      ? 'বাকি তাগাদা স্টেটমেন্ট'
+                      ? 'বাকি তাগাদা'
                       : 'Due Follow-up'
                     : formatPaymentType(primary.payment, language)}
                 </span>
               </div>
 
-              <div className="flex items-center gap-2">
-                <input
-                  type="tel"
-                  value={whatsappPhone}
-                  onChange={(e) => setWhatsappPhone(e.target.value)}
-                  placeholder="017XXXXXXXX"
-                  className="flex-1 px-3 py-2 bg-white border border-emerald-300 rounded-xl text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                />
+              <input
+                type="tel"
+                value={whatsappPhone}
+                onChange={(e) => setWhatsappPhone(e.target.value)}
+                placeholder={
+                  language === 'bn'
+                    ? 'কাস্টমারের WhatsApp নম্বর (যেমন: 017XXXXXXXX)'
+                    : 'Customer WhatsApp number (e.g. 017XXXXXXXX)'
+                }
+                className="w-full px-3 py-2 bg-white border border-emerald-300 rounded-xl text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              />
+
+              <div className="grid grid-cols-3 gap-1.5">
                 <button
                   type="button"
-                  onClick={handleSendWhatsApp}
-                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white rounded-xl text-xs font-bold shadow-xs transition flex items-center gap-1 shrink-0"
+                  disabled={Boolean(exportingType)}
+                  onClick={handleShareWhatsAppImage}
+                  className="px-2.5 py-2 bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 disabled:opacity-60 text-white rounded-xl text-[11px] sm:text-xs font-bold shadow-xs transition flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
                 >
-                  <span>{language === 'bn' ? 'পাঠান' : 'Send'}</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
+                  {exportingType === 'wa-image' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                  ) : (
+                    <ImageIcon className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                  <span>{language === 'bn' ? 'ছবি (Image)' : 'Image'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={Boolean(exportingType)}
+                  onClick={handleShareWhatsAppPdf}
+                  className="px-2.5 py-2 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 disabled:opacity-60 text-white rounded-xl text-[11px] sm:text-xs font-bold shadow-xs transition flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+                >
+                  {exportingType === 'wa-pdf' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                  ) : (
+                    <FileDown className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                  <span>{language === 'bn' ? 'PDF ফাইল' : 'PDF File'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={Boolean(exportingType)}
+                  onClick={handleSendWhatsApp}
+                  className="px-2.5 py-2 bg-white hover:bg-emerald-100/70 disabled:opacity-60 text-emerald-800 border border-emerald-300 rounded-xl text-[11px] sm:text-xs font-bold transition flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
+                >
+                  <MessageSquare className="w-3.5 h-3.5 shrink-0" />
+                  <span>{language === 'bn' ? 'টেক্সট' : 'Text'}</span>
                 </button>
               </div>
+
+              <p className="text-[10px] text-emerald-800/80 leading-snug">
+                {language === 'bn'
+                  ? 'মোবাইলে ছবি বা PDF সরাসরি হোয়াটসঅ্যাপে সংযুক্ত হবে। কম্পিউটারে ফাইল অটো-ডাউনলোড হবে (ছবি কপিও হবে—Ctrl+V দিয়ে পাঠাতে পারবেন)।'
+                  : 'On mobile, the image or PDF attaches directly to WhatsApp. On desktop, it auto-downloads (image is also copied for Ctrl+V) and opens WhatsApp.'}
+              </p>
             </div>
           </div>
 
           {/* Action Buttons Footer (No-print) */}
-          <div className="no-print p-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-2 shrink-0">
-            <div className="flex items-center gap-1.5">
+          <div className="no-print p-3 sm:p-3.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
                 onClick={handlePrint}
-                className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-xs"
+                className="px-3 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-xs whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <Printer className="w-3.5 h-3.5" />
-                <span>{language === 'bn' ? 'প্রিন্ট / PDF' : 'Print / PDF'}</span>
+                <Printer className="w-3.5 h-3.5 shrink-0" />
+                <span>{language === 'bn' ? 'প্রিন্ট' : 'Print'}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={Boolean(exportingType)}
+                onClick={handleDownloadImage}
+                className="px-2.5 py-2 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-60 text-emerald-800 border border-emerald-200 rounded-xl text-xs font-bold transition flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                title={language === 'bn' ? 'ছবি (PNG) ডাউনলোড' : 'Download PNG Image'}
+              >
+                {exportingType === 'dl-image' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                ) : (
+                  <Download className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span>PNG</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={Boolean(exportingType)}
+                onClick={handleDownloadPdf}
+                className="px-2.5 py-2 bg-indigo-50 hover:bg-indigo-100 disabled:opacity-60 text-indigo-800 border border-indigo-200 rounded-xl text-xs font-bold transition flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                title={language === 'bn' ? 'PDF ডাউনলোড' : 'Download PDF'}
+              >
+                {exportingType === 'dl-pdf' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                ) : (
+                  <FileDown className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span>PDF</span>
               </button>
 
               <button
                 type="button"
                 onClick={handleCopyText}
-                className="px-3 py-2 bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 rounded-xl text-xs font-bold transition flex items-center gap-1.5"
+                className="px-2.5 py-2 bg-white border border-slate-200 text-slate-700 hover:bg-slate-100 rounded-xl text-xs font-bold transition flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                title={language === 'bn' ? 'টেক্সট কপি' : 'Copy Text'}
               >
                 {copied ? (
                   <>
-                    <Check className="w-3.5 h-3.5 text-emerald-600" />
-                    <span className="text-emerald-600">
+                    <Check className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                    <span className="text-emerald-600 hidden sm:inline">
                       {language === 'bn' ? 'কপি হয়েছে' : 'Copied'}
                     </span>
                   </>
                 ) : (
                   <>
-                    <Copy className="w-3.5 h-3.5 text-slate-600" />
+                    <Copy className="w-3.5 h-3.5 text-slate-600 shrink-0" />
                     <span className="hidden sm:inline">
-                      {language === 'bn' ? 'টেক্সট কপি' : 'Copy Text'}
+                      {language === 'bn' ? 'কপি' : 'Copy'}
                     </span>
                   </>
                 )}
@@ -1216,7 +1491,7 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
                     onClose();
                     onNextSale();
                   }}
-                  className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition"
+                  className="px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   {language === 'bn' ? 'পরবর্তী বিক্রি' : 'Next Sale'}
                 </button>
@@ -1225,12 +1500,31 @@ export const InvoiceModal: React.FC<InvoiceModalProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                className="px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-800 rounded-xl text-xs font-bold transition"
+                className="px-3.5 py-2 bg-slate-200 hover:bg-slate-300 text-slate-800 rounded-xl text-xs font-bold transition whitespace-nowrap shrink-0 cursor-pointer"
               >
                 {language === 'bn' ? 'বন্ধ করুন' : 'Close'}
               </button>
             </div>
           </div>
+        </div>
+      </div>
+
+      {/* Off-screen fixed-width clean receipt container used for crisp PNG & PDF generation on all screen sizes */}
+      <div
+        aria-hidden="true"
+        className="no-print fixed -left-[9999px] top-0 pointer-events-none select-none opacity-100 -z-10"
+      >
+        <div
+          ref={exportRef}
+          className={`bg-white text-slate-900 ${
+            printMode === 'official'
+              ? 'w-[700px] p-4'
+              : posPaperWidth === '58mm'
+              ? 'w-[235px] p-3'
+              : 'w-[320px] p-4'
+          }`}
+        >
+          {renderReceiptBody(true)}
         </div>
       </div>
 

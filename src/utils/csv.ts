@@ -222,7 +222,7 @@ export function downloadProductExcelTemplate(): void {
     ]),
     buildRow([
       'আপলোড করার নিয়ম',
-      'এক্সেলে ডাটা পূরণ করে File > Save As > "CSV UTF-8 (.csv)" ফরমেটে সেভ করুন, তারপর অ্যাপে "CSV ইমপোর্ট" বাটনে ক্লিক করে আপলোড করুন। (স্যাম্পল সারিগুলো ডিলিট করে আপনার আসল পণ্য লিখুন।)',
+      'এক্সেলে ডাটা পূরণ করে সরাসরি Excel XML (.xml / .xls) অথবা "CSV UTF-8 (.csv)" ফরমেটে সেভ করুন, তারপর অ্যাপে "ইমপোর্ট" বাটনে ক্লিক করে আপলোড করুন। (স্যাম্পল সারিগুলো ডিলিট করে আপনার আসল পণ্য লিখুন।)',
     ]),
   ].join('');
 
@@ -255,19 +255,131 @@ export function downloadProductExcelTemplate(): void {
   URL.revokeObjectURL(url);
 }
 
-export function parseProductCSV(csvContent: string): { rows: ParsedProductRow[]; errors: string[] } {
-  const cleanedContent = csvContent.replace(/^\uFEFF/, '');
-  const lines = cleanedContent
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter((l) => l.length > 0);
+const SS_NS = 'urn:schemas-microsoft-com:office:spreadsheet';
 
-  if (lines.length <= 1) {
-    return { rows: [], errors: ['CSV ফাইলে কোনো ডেটা পাওয়া যায়নি বা শুধু হেডার রয়েছে।'] };
+function getXmlAttr(el: Element, localName: string): string | null {
+  return (
+    el.getAttribute(`ss:${localName}`) ||
+    el.getAttributeNS(SS_NS, localName) ||
+    el.getAttribute(localName)
+  );
+}
+
+/**
+ * Parse Excel 2003 SpreadsheetML XML (.xml or .xls saved from Excel / our template).
+ */
+function parseSpreadsheetML(xmlContent: string): string[][] {
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(xmlContent, 'text/xml');
+  const parserError = doc.querySelector('parsererror');
+  if (parserError) {
+    throw new Error('XML ফাইলটি সঠিকভাবে পড়া যায়নি (invalid XML)।');
   }
 
-  const rawHeaders = parseCSVLine(lines[0]).map((h) =>
-    h.toLowerCase().replace(/[^a-z0-9\u0980-\u09FF]/gi, '')
+  const worksheets = Array.from(doc.getElementsByTagName('*')).filter(
+    (el) => el.localName === 'Worksheet'
+  );
+  if (worksheets.length === 0) return [];
+
+  // Prefer the data worksheet (skip instructions sheet)
+  const targetSheet =
+    worksheets.find((ws) => {
+      const wsName = (getXmlAttr(ws, 'Name') || '').toLowerCase();
+      return (
+        wsName.includes('product') ||
+        wsName.includes('stock') ||
+        wsName.includes('item') ||
+        wsName.includes('template')
+      );
+    }) ||
+    worksheets.find((ws) => {
+      const wsName = (getXmlAttr(ws, 'Name') || '').toLowerCase();
+      return !wsName.includes('instruction') && !wsName.includes('guide');
+    }) ||
+    worksheets[0];
+
+  const rows: string[][] = [];
+  const rowElements = Array.from(targetSheet.getElementsByTagName('*')).filter(
+    (el) => el.localName === 'Row'
+  );
+
+  for (const rowEl of rowElements) {
+    const cells = Array.from(rowEl.children).filter((el) => el.localName === 'Cell');
+    if (cells.length === 0) continue;
+
+    const rowValues: string[] = [];
+    let colIdx = 0;
+
+    for (const cellEl of cells) {
+      const indexAttr = getXmlAttr(cellEl, 'Index');
+      if (indexAttr) {
+        const parsedIdx = parseInt(indexAttr, 10);
+        if (!Number.isNaN(parsedIdx) && parsedIdx >= 1) {
+          colIdx = parsedIdx - 1;
+        }
+      }
+
+      const dataEl = Array.from(cellEl.children).find((el) => el.localName === 'Data');
+      const value = (dataEl ? dataEl.textContent : cellEl.textContent) ?? '';
+
+      while (rowValues.length < colIdx) {
+        rowValues.push('');
+      }
+      rowValues[colIdx] = value.trim();
+
+      const mergeAcrossAttr = getXmlAttr(cellEl, 'MergeAcross');
+      const mergeAcross = mergeAcrossAttr ? parseInt(mergeAcrossAttr, 10) || 0 : 0;
+      colIdx += 1 + Math.max(0, mergeAcross);
+    }
+
+    if (rowValues.some((v) => v.length > 0)) {
+      rows.push(rowValues);
+    }
+  }
+
+  return rows;
+}
+
+/**
+ * Parse an HTML table saved with .xls extension.
+ */
+function parseHtmlTableSpreadsheet(htmlContent: string): string[][] {
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(htmlContent, 'text/html');
+  const table = doc.querySelector('table');
+  if (!table) return [];
+
+  const rows: string[][] = [];
+  const trList = Array.from(table.querySelectorAll('tr'));
+  for (const tr of trList) {
+    const cells = Array.from(tr.querySelectorAll('th, td')).map((cell) =>
+      (cell.textContent || '').trim()
+    );
+    if (cells.some((c) => c.length > 0)) {
+      rows.push(cells);
+    }
+  }
+  return rows;
+}
+
+/**
+ * Convert a 2D spreadsheet matrix (row 0 = headers) into merged ParsedProductRow items.
+ * Handles both:
+ *  - Option 1: Single row with `colorVariants` (e.g. "কালো:2, লাল:3, নীল:1")
+ *  - Option 2: Multiple rows sharing the same product name (auto-merged per price tier!)
+ */
+function parseProductMatrix(matrix: string[][]): { rows: ParsedProductRow[]; errors: string[] } {
+  if (matrix.length <= 1) {
+    return {
+      rows: [],
+      errors: ['ফাইলে কোনো ডেটা পাওয়া যায়নি বা শুধু হেডার রয়েছে।'],
+    };
+  }
+
+  const rawHeaders = matrix[0].map((h) =>
+    String(h || '')
+      .toLowerCase()
+      .replace(/[^a-z0-9\u0980-\u09FF]/gi, '')
   );
 
   // Find indices for headers (supports English & Bengali headers)
@@ -317,7 +429,11 @@ export function parseProductCSV(csvContent: string): { rows: ParsedProductRow[];
   const colorIdx = rawHeaders.findIndex(
     (h, idx) =>
       idx !== colorVariantsIdx &&
-      (h.includes('color') || h.includes('colour') || h.includes('কালার') || h.includes('রং') || h.includes('রঙ'))
+      (h.includes('color') ||
+        h.includes('colour') ||
+        h.includes('কালার') ||
+        h.includes('রং') ||
+        h.includes('রঙ'))
   );
   const packagingIdx = rawHeaders.findIndex(
     (h) => h.includes('pack') || h.includes('প্যাকেজিং') || h.includes('প্যাক')
@@ -335,14 +451,22 @@ export function parseProductCSV(csvContent: string): { rows: ParsedProductRow[];
     };
   }
 
-  const groupedRows = new Map<string, ParsedProductRow>();
+  interface GroupedEntry {
+    baseNameLower: string;
+    row: ParsedProductRow;
+  }
+
+  // Group by product name + buyPrice + sellPrice so identical models with DIFFERENT prices
+  // (e.g., SKMEI ৳450 vs SKMEI ৳2500) are NEVER silently overwritten into one price!
+  const groupedEntries = new Map<string, GroupedEntry>();
+  const priceTiersByName = new Map<string, Set<string>>();
   const errors: string[] = [];
 
-  for (let i = 1; i < lines.length; i++) {
-    const cols = parseCSVLine(lines[i]);
-    if (cols.length === 0 || (cols.length === 1 && cols[0] === '')) continue;
+  for (let i = 1; i < matrix.length; i++) {
+    const cols = matrix[i];
+    if (!cols || cols.length === 0 || cols.every((c) => !String(c || '').trim())) continue;
 
-    const name = (cols[nameIdx] || '').trim();
+    const name = String(cols[nameIdx] || '').trim();
     if (!name) {
       errors.push(`সারি ${i + 1}: প্রোডাক্টের নাম নেই।`);
       continue;
@@ -350,14 +474,14 @@ export function parseProductCSV(csvContent: string): { rows: ParsedProductRow[];
 
     const rawQtyStr = qtyIdx !== -1 ? cols[qtyIdx] : '';
     let qty = parseFlexibleNumber(rawQtyStr);
-    const unit = unitIdx !== -1 && cols[unitIdx] ? cols[unitIdx].trim() : 'পিস';
+    const unit = unitIdx !== -1 && cols[unitIdx] ? String(cols[unitIdx]).trim() : 'পিস';
     const buyPrice = buyPriceIdx !== -1 ? parseFlexibleNumber(cols[buyPriceIdx]) : 0;
     const sellPrice = parseFlexibleNumber(cols[sellPriceIdx]);
-    const category = catIdx !== -1 ? (cols[catIdx] || '').trim() : '';
-    const rawColor = colorIdx !== -1 ? (cols[colorIdx] || '').trim() : '';
-    const rawVariants = colorVariantsIdx !== -1 ? (cols[colorVariantsIdx] || '').trim() : '';
+    const category = catIdx !== -1 ? String(cols[catIdx] || '').trim() : '';
+    const rawColor = colorIdx !== -1 ? String(cols[colorIdx] || '').trim() : '';
+    const rawVariants = colorVariantsIdx !== -1 ? String(cols[colorVariantsIdx] || '').trim() : '';
     const packagingPrice = packagingIdx !== -1 ? parseFlexibleNumber(cols[packagingIdx]) : 0;
-    const barcode = barcodeIdx !== -1 ? (cols[barcodeIdx] || '').trim() : '';
+    const barcode = barcodeIdx !== -1 ? String(cols[barcodeIdx] || '').trim() : '';
 
     // Parse colorVariants column first, then fallback to color column (supports "কালো:2, লাল:3" in either!)
     const parsedFromVariantsCol = parseColorVariantsInput(rawVariants);
@@ -385,16 +509,27 @@ export function parseProductCSV(csvContent: string): { rows: ParsedProductRow[];
           : parsedFromVariantsCol.colors;
     }
 
-    const normalizedKey = name.toLowerCase();
-    const existing = groupedRows.get(normalizedKey);
+    const baseNameLower = name.toLowerCase();
+    const priceKey = `${buyPrice}__${sellPrice}`;
+    const groupKey = `${baseNameLower}__${priceKey}`;
 
-    if (existing) {
-      // Multi-row grouping: same product name on multiple rows (e.g. Black=2, Red=3, Blue=1)
+    if (!priceTiersByName.has(baseNameLower)) {
+      priceTiersByName.set(baseNameLower, new Set());
+    }
+    priceTiersByName.get(baseNameLower)!.add(priceKey);
+
+    const existingEntry = groupedEntries.get(groupKey);
+
+    if (existingEntry) {
+      const existing = existingEntry.row;
+      // Multi-row grouping: same product name & same price on multiple rows (e.g. Black=2, Red=3, Blue=1)
       const incomingVariants: ProductColorVariant[] =
         rowVariants.length > 0
           ? rowVariants
           : rowColors.length === 1 && qty > 0
           ? [{ color: rowColors[0], qty }]
+          : rowColors.length === 0 && qty > 0
+          ? [{ color: 'সাধারণ', qty }]
           : [];
 
       const existingVariants: ProductColorVariant[] =
@@ -402,6 +537,8 @@ export function parseProductCSV(csvContent: string): { rows: ParsedProductRow[];
           ? existing.colorVariants
           : existing.colors && existing.colors.length === 1 && existing.qty > 0
           ? [{ color: existing.colors[0], qty: existing.qty }]
+          : !existing.colors?.length && existing.qty > 0
+          ? [{ color: 'সাধারণ', qty: existing.qty }]
           : [];
 
       if (incomingVariants.length > 0 || existingVariants.length > 0) {
@@ -409,9 +546,8 @@ export function parseProductCSV(csvContent: string): { rows: ParsedProductRow[];
         existing.colorVariants = merged;
         existing.colors = merged.map((v) => v.color);
         existing.color = existing.colors.join(', ');
-        existing.qty = Math.round(
-          merged.reduce((sum, v) => sum + (Number(v.qty) || 0), 0) * 100
-        ) / 100;
+        existing.qty =
+          Math.round(merged.reduce((sum, v) => sum + (Number(v.qty) || 0), 0) * 100) / 100;
       } else {
         existing.qty = Math.round((existing.qty + qty) * 100) / 100;
         const mergedColorSet = new Set([...(existing.colors || []), ...rowColors]);
@@ -423,25 +559,145 @@ export function parseProductCSV(csvContent: string): { rows: ParsedProductRow[];
       if (!existing.barcode && barcode) existing.barcode = barcode;
       if (!existing.buyPrice && buyPrice > 0) existing.buyPrice = buyPrice;
       if (!existing.sellPrice && sellPrice > 0) existing.sellPrice = sellPrice;
-      if (!existing.packagingPrice && packagingPrice > 0) existing.packagingPrice = packagingPrice;
+      if (!existing.packagingPrice && packagingPrice > 0) {
+        existing.packagingPrice = packagingPrice;
+      }
     } else {
-      groupedRows.set(normalizedKey, {
-        name,
-        qty,
-        unit,
-        buyPrice,
-        sellPrice,
-        category,
-        color: rowColors.join(', '),
-        colors: rowColors,
-        colorVariants: rowVariants,
-        packagingPrice,
-        barcode,
+      groupedEntries.set(groupKey, {
+        baseNameLower,
+        row: {
+          name,
+          qty,
+          unit,
+          buyPrice,
+          sellPrice,
+          category,
+          color: rowColors.join(', '),
+          colors: rowColors,
+          colorVariants: rowVariants,
+          packagingPrice,
+          barcode,
+        },
       });
     }
   }
 
-  return { rows: Array.from(groupedRows.values()), errors };
+  // If the exact same product name appears with multiple price tiers in the file
+  // (e.g. "SKMEI" at ৳450 and "SKMEI" at ৳2500), append the sell price so both are kept separately!
+  const resultRows: ParsedProductRow[] = [];
+  for (const entry of groupedEntries.values()) {
+    const tierSet = priceTiersByName.get(entry.baseNameLower);
+    const hasMultiplePriceTiers = tierSet && tierSet.size > 1;
+    if (hasMultiplePriceTiers) {
+      const priceLabel =
+        entry.row.sellPrice > 0
+          ? `৳${entry.row.sellPrice}`
+          : `ক্রয় ৳${entry.row.buyPrice}`;
+      resultRows.push({
+        ...entry.row,
+        name: `${entry.row.name} (${priceLabel})`,
+      });
+    } else {
+      resultRows.push(entry.row);
+    }
+  }
+
+  return { rows: resultRows, errors };
+}
+
+/**
+ * Parse a delimited line with support for custom separator (comma or semicolon).
+ */
+function parseDelimitedLine(text: string, delimiter: ',' | ';'): string[] {
+  const result: string[] = [];
+  let current = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
+    if (char === '"') {
+      if (inQuotes && text[i + 1] === '"') {
+        current += '"';
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (char === delimiter && !inQuotes) {
+      result.push(current.trim());
+      current = '';
+    } else {
+      current += char;
+    }
+  }
+  result.push(current.trim());
+  return result;
+}
+
+/**
+ * Unified product file parser supporting:
+ *  - Excel 2003 XML SpreadsheetML (.xml / .xls)
+ *  - HTML table (.xls)
+ *  - CSV (.csv, comma or semicolon separated, UTF-8 / BOM)
+ */
+export function parseProductCSV(rawContent: string): { rows: ParsedProductRow[]; errors: string[] } {
+  const cleanedContent = rawContent.replace(/^\uFEFF/, '').trim();
+  if (!cleanedContent) {
+    return { rows: [], errors: ['ফাইলটি ফাঁকা বা কোনো ডেটা নেই।'] };
+  }
+
+  const headSample = cleanedContent.slice(0, 1200).toLowerCase();
+
+  // Detect Excel SpreadsheetML XML (.xml / .xls saved by Excel or our template)
+  if (
+    headSample.includes('<workbook') ||
+    headSample.includes('urn:schemas-microsoft-com:office:spreadsheet') ||
+    headSample.includes('mso-application progid="excel.sheet"')
+  ) {
+    try {
+      const matrix = parseSpreadsheetML(cleanedContent);
+      return parseProductMatrix(matrix);
+    } catch (err: any) {
+      return {
+        rows: [],
+        errors: [err?.message || 'Excel XML ফাইলটি পড়া যায়নি।'],
+      };
+    }
+  }
+
+  // Detect HTML table saved as .xls
+  if (headSample.includes('<table') && headSample.includes('<tr')) {
+    const matrix = parseHtmlTableSpreadsheet(cleanedContent);
+    if (matrix.length > 0) {
+      return parseProductMatrix(matrix);
+    }
+  }
+
+  // Detect ZIP/XLSX binary mistakenly uploaded as text
+  if (cleanedContent.startsWith('PK\x03\x04')) {
+    return {
+      rows: [],
+      errors: [
+        'এই ফাইলটি আধুনিক .xlsx ফরমেটের। অনুগ্রহ করে Excel থেকে File > Save As > "CSV UTF-8 (.csv)" অথবা "XML Spreadsheet 2003 (.xml)" ফরমেটে সেভ করে আপলোড করুন।',
+      ],
+    };
+  }
+
+  const lines = cleanedContent
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0);
+
+  if (lines.length <= 1) {
+    return { rows: [], errors: ['CSV ফাইলে কোনো ডেটা পাওয়া যায়নি বা শুধু হেডার রয়েছে।'] };
+  }
+
+  // Auto-detect delimiter (comma vs semicolon)
+  const commaCols = parseDelimitedLine(lines[0], ',').length;
+  const semiCols = parseDelimitedLine(lines[0], ';').length;
+  const delimiter: ',' | ';' = commaCols <= 1 && semiCols > 1 ? ';' : ',';
+
+  const matrix = lines.map((line) => parseDelimitedLine(line, delimiter));
+  return parseProductMatrix(matrix);
 }
 
 export function parseSaleCSV(csvContent: string): { rows: ParsedSaleRow[]; errors: string[] } {
