@@ -402,16 +402,33 @@ function parseProductMatrix(matrix: string[][]): { rows: ParsedProductRow[]; err
       h.includes('cost') ||
       h.includes('ক্রয়') ||
       h.includes('ক্রয়') ||
-      h.includes('কেনা')
+      h.includes('কেনা') ||
+      h.includes('purchase')
   );
-  const sellPriceIdx = rawHeaders.findIndex(
-    (h) =>
-      h.includes('sell') ||
-      h.includes('বিক্রয়') ||
-      h.includes('বিক্রয়') ||
-      h.includes('price') ||
-      h.includes('দাম')
+  const packagingIdx = rawHeaders.findIndex(
+    (h) => h.includes('pack') || h.includes('প্যাকেজিং') || h.includes('প্যাক')
   );
+  // Match explicit sell-price column FIRST so "buyPrice" or "packagingPrice" never matches via generic "price"!
+  const explicitSellIdx = rawHeaders.findIndex(
+    (h, idx) =>
+      idx !== buyPriceIdx &&
+      idx !== packagingIdx &&
+      (h.includes('sell') ||
+        h.includes('sale') ||
+        h.includes('বিক্রয়') ||
+        h.includes('বিক্রয়') ||
+        h.includes('বেচা') ||
+        h.includes('mrp'))
+  );
+  const sellPriceIdx =
+    explicitSellIdx !== -1
+      ? explicitSellIdx
+      : rawHeaders.findIndex(
+          (h, idx) =>
+            idx !== buyPriceIdx &&
+            idx !== packagingIdx &&
+            (h.includes('price') || h.includes('rate') || h.includes('দাম') || h.includes('মূল্য'))
+        );
   const catIdx = rawHeaders.findIndex(
     (h) => h.includes('category') || h.includes('ক্যাটাগরি') || h.includes('টাইপ')
   );
@@ -434,9 +451,6 @@ function parseProductMatrix(matrix: string[][]): { rows: ParsedProductRow[]; err
         h.includes('কালার') ||
         h.includes('রং') ||
         h.includes('রঙ'))
-  );
-  const packagingIdx = rawHeaders.findIndex(
-    (h) => h.includes('pack') || h.includes('প্যাকেজিং') || h.includes('প্যাক')
   );
   const barcodeIdx = rawHeaders.findIndex(
     (h) => h.includes('barcode') || h.includes('sku') || h.includes('বারকোড') || h.includes('কোড')
